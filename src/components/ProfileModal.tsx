@@ -584,8 +584,8 @@ export function ProfileModal({
                   <p className="text-xs font-medium">Notification tray alerts</p>
                   <p className="text-[11px] text-[var(--app-text-muted)]">
                     {notifEnabled && notifPermission === 'granted'
-                      ? 'Active — chat & photo alerts appear in notification bar'
-                      : 'Get notified in your phone bar for chats & photos'}
+                      ? 'Active — turn Notifications On inside any important chat’s ⋮ menu'
+                      : 'Allow alerts, then pick important contacts inside each chat’s ⋮ menu'}
                   </p>
                 </div>
                 {notifEnabled && notifPermission === 'granted' ? (

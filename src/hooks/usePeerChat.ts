@@ -70,8 +70,11 @@ import {
 import {
   ensureWebPushSubscription,
   isNotificationsActive,
+  isPeerNotificationAllowed,
   sendRemoteWebPush,
   showChatSystemNotification,
+  syncAllAllowedPeersToGun,
+  syncAllowedPeersToIdb,
 } from '../utils/notifications';
 
 interface UsePeerChatOptions {
@@ -270,6 +273,7 @@ export function usePeerChat({
           : {};
       setThreadStore({ owner: activeOwnerKey, data: nextThreads });
     }
+    syncAllowedPeersToIdb(activeUsername);
     prevOwnerKeyRef.current = activeOwnerKey;
   }, [activeOwnerKey, activeUsername, currentUser]);
 
@@ -330,9 +334,19 @@ export function usePeerChat({
       msgId: string,
       senderName: string,
       kind: 'text' | 'image',
-      bodyText: string
+      bodyText: string,
+      peerUsername?: string
     ) => {
       if (!msgId || notifiedIdsRef.current.has(msgId)) return;
+      if (
+        !isPeerNotificationAllowed(
+          currentUserRef.current?.username ?? null,
+          peerId,
+          peerUsername
+        )
+      ) {
+        return;
+      }
       const isLookingAtThisChat =
         typeof document !== 'undefined' &&
         !document.hidden &&
@@ -466,7 +480,13 @@ export function usePeerChat({
       const startedOwnerKey = activeOwnerKeyRef.current;
       const targetLang = preferredLangRef.current;
       const ackedBySender = new Map<string, string[]>();
-      const toTranslate: Array<{ peerId: string; id: string; text: string; senderName: string }> = [];
+      const toTranslate: Array<{
+        peerId: string;
+        id: string;
+        text: string;
+        senderName: string;
+        peerUsername?: string;
+      }> = [];
       const notices: Array<{ peerId: string; peerName: string }> = [];
 
       for (const item of items) {
@@ -590,16 +610,31 @@ export function usePeerChat({
 
         if (!wasAlreadyPresent) {
           if (item.kind === 'image') {
-            notifySystemForIncoming(senderPeerId, item.id, senderLabel, 'image', 'Sent you a photo');
+            notifySystemForIncoming(
+              senderPeerId,
+              item.id,
+              senderLabel,
+              'image',
+              'Sent you a photo',
+              item.fromUsername
+            );
           } else if (targetLang) {
             toTranslate.push({
               peerId: senderPeerId,
               id: item.id,
               text: item.text,
               senderName: senderLabel,
+              peerUsername: item.fromUsername,
             });
           } else {
-            notifySystemForIncoming(senderPeerId, item.id, senderLabel, 'text', item.text);
+            notifySystemForIncoming(
+              senderPeerId,
+              item.id,
+              senderLabel,
+              'text',
+              item.text,
+              item.fromUsername
+            );
           }
         } else if (insertedNew && item.kind === 'text' && targetLang) {
           toTranslate.push({
@@ -607,9 +642,14 @@ export function usePeerChat({
             id: item.id,
             text: item.text,
             senderName: senderLabel,
+            peerUsername: item.fromUsername,
           });
         }
-        if ((insertedNew || !wasAlreadyPresent) && !isCurrent) {
+        if (
+          (insertedNew || !wasAlreadyPresent) &&
+          !isCurrent &&
+          isPeerNotificationAllowed(user.username, senderPeerId, item.fromUsername)
+        ) {
           notices.push({ peerId: senderPeerId, peerName: senderLabel });
         }
 
@@ -625,7 +665,14 @@ export function usePeerChat({
             transPromise,
             new Promise<string>((r) => window.setTimeout(() => r(t.text), 1400)),
           ]).then((preview) => {
-            notifySystemForIncoming(t.peerId, t.id, t.senderName, 'text', preview);
+            notifySystemForIncoming(
+              t.peerId,
+              t.id,
+              t.senderName,
+              'text',
+              preview,
+              t.peerUsername
+            );
           });
         }
       }
@@ -676,6 +723,7 @@ export function usePeerChat({
     if (!activeUsername) return;
     void deliverMailboxItems();
     void flushLocalOutboxToGun();
+    syncAllAllowedPeersToGun(activeUsername);
     if (isNotificationsActive()) {
       void ensureWebPushSubscription(activeUsername);
     }
@@ -820,6 +868,7 @@ export function usePeerChat({
       forceGunReconnect();
       void deliverMailboxItems();
       void flushLocalOutboxToGun();
+      syncAllAllowedPeersToGun(activeUsername);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -1044,10 +1093,10 @@ export function usePeerChat({
               transPromise,
               new Promise<string>((r) => window.setTimeout(() => r(rawIncoming), 1400)),
             ]).then((preview) => {
-              notifySystemForIncoming(peerId, packet.id, senderLabel, 'text', preview);
+              notifySystemForIncoming(peerId, packet.id, senderLabel, 'text', preview, peerUsername);
             });
           } else if (!alreadyExisted) {
-            notifySystemForIncoming(peerId, packet.id, senderLabel, 'text', rawIncoming);
+            notifySystemForIncoming(peerId, packet.id, senderLabel, 'text', rawIncoming, peerUsername);
           }
 
           if (conn.open) {
@@ -1055,7 +1104,10 @@ export function usePeerChat({
             conn.send(ack);
           }
 
-          if (!isCurrent) {
+          if (
+            !isCurrent &&
+            isPeerNotificationAllowed(currentUserRef.current?.username ?? null, peerId, peerUsername)
+          ) {
             onIncomingNoticeRef.current(peerId, senderLabel);
           }
           break;
@@ -1127,7 +1179,10 @@ export function usePeerChat({
             };
           });
 
-          if (!isCurrent) {
+          if (
+            !isCurrent &&
+            isPeerNotificationAllowed(currentUserRef.current?.username ?? null, peerId, peerUsername)
+          ) {
             onIncomingNoticeRef.current(peerId, cleanName || defaultPeerLabel(peerId));
           }
           break;
@@ -1215,7 +1270,18 @@ export function usePeerChat({
               buf.meta.name?.trim() ||
               threadsRef.current[peerId]?.peerName ||
               defaultPeerLabel(peerId);
-            notifySystemForIncoming(peerId, buf.meta.id, imgSenderName, 'image', 'Sent you a photo');
+            const imgSenderUsername =
+              typeof buf.meta.username === 'string'
+                ? buf.meta.username.trim().toLowerCase()
+                : threadsRef.current[peerId]?.peerUsername;
+            notifySystemForIncoming(
+              peerId,
+              buf.meta.id,
+              imgSenderName,
+              'image',
+              'Sent you a photo',
+              imgSenderUsername
+            );
           } catch {
             setThreads((prev) => {
               const existing = prev[peerId];
@@ -1748,7 +1814,10 @@ export function usePeerChat({
       if (isIncoming) {
         if (!activePeerRef.current) {
           onAutoOpenRef.current(peerId);
-        } else if (activePeerRef.current !== peerId) {
+        } else if (
+          activePeerRef.current !== peerId &&
+          isPeerNotificationAllowed(currentUserRef.current?.username ?? null, peerId)
+        ) {
           onIncomingNoticeRef.current(peerId, remoteName || defaultPeerLabel(peerId));
         }
       }
@@ -2157,6 +2226,7 @@ export function usePeerChat({
         void pushMailboxItemToGun(mailboxItem);
         void sendRemoteWebPush({
           toUsername: targetUsername,
+          fromUsername: senderUser.username,
           title: senderUser.displayName || `@${senderUser.username}`,
           body: rawText,
           peerId: ownPeerId,
@@ -2354,6 +2424,7 @@ export function usePeerChat({
             await pushMailboxItemToGun(mailboxItem);
             void sendRemoteWebPush({
               toUsername: targetUsernameSnapshot,
+              fromUsername: senderSnapshot.username,
               title: senderSnapshot.displayName || `@${senderSnapshot.username}`,
               body: 'Sent you a photo',
               peerId: senderPeerIdSnapshot,

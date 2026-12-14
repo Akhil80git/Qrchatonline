@@ -1,12 +1,21 @@
 import {
   fetchPushSubscriptionFromGun,
+  isRemotePushAllowedInGun,
+  publishPushAllowToGun,
   publishPushSubscriptionToGun,
   removePushSubscriptionFromGun,
 } from './gunRelay';
+import { peerIdToUsername } from './userDirectory';
 
 const NOTIF_ENABLED_KEY = 'blinkqr_notif_enabled_v1';
+const NOTIF_ALLOWED_PEERS_KEY = 'blinkqr_notif_allowed_peers_v1';
 const MAILBOX_DB = 'blinkqr_mailbox_v1';
 const DEVICE_STATE_STORE = 'device_state';
+
+export interface AllowedNotifPeersEntry {
+  peerIds: string[];
+  usernames: string[];
+}
 
 export type NotifPermissionState = NotificationPermission | 'unsupported';
 
@@ -34,11 +43,29 @@ export function isNotificationsActive(): boolean {
   );
 }
 
-async function syncNotificationFlagToIdb(enabled: boolean): Promise<void> {
+async function syncDeviceStateKey(key: string, value: unknown): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
   try {
     await new Promise<void>((resolve) => {
       const req = indexedDB.open(MAILBOX_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('outbox_items')) {
+          const outbox = db.createObjectStore('outbox_items', { keyPath: 'id' });
+          outbox.createIndex('by_recipient', 'toUsername', { unique: false });
+          outbox.createIndex('by_sender', 'fromUsername', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('delivered_inbox')) {
+          const delivered = db.createObjectStore('delivered_inbox', { keyPath: 'id' });
+          delivered.createIndex('by_owner', 'ownerUsername', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('directory')) {
+          db.createObjectStore('directory', { keyPath: 'username' });
+        }
+        if (!db.objectStoreNames.contains(DEVICE_STATE_STORE)) {
+          db.createObjectStore(DEVICE_STATE_STORE, { keyPath: 'key' });
+        }
+      };
       req.onsuccess = () => {
         const db = req.result;
         try {
@@ -48,10 +75,7 @@ async function syncNotificationFlagToIdb(enabled: boolean): Promise<void> {
             return;
           }
           const tx = db.transaction(DEVICE_STATE_STORE, 'readwrite');
-          tx.objectStore(DEVICE_STATE_STORE).put({
-            key: 'notificationsEnabled',
-            value: enabled,
-          });
+          tx.objectStore(DEVICE_STATE_STORE).put({ key, value });
           tx.oncomplete = () => {
             db.close();
             resolve();
@@ -78,7 +102,113 @@ export function saveNotificationEnabled(enabled: boolean): void {
   } catch {
     // Ignore storage quota errors
   }
-  void syncNotificationFlagToIdb(enabled);
+  void syncDeviceStateKey('notificationsEnabled', enabled);
+}
+
+function ownerStorageKey(ownerUsername?: string | null): string {
+  const clean = ownerUsername?.trim().toLowerCase();
+  return clean && clean.length >= 3 ? clean : '__guest__';
+}
+
+function readAllAllowedPeersMap(): Record<string, AllowedNotifPeersEntry> {
+  try {
+    const raw = window.localStorage.getItem(NOTIF_ALLOWED_PEERS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed as Record<string, AllowedNotifPeersEntry>;
+  } catch {
+    return {};
+  }
+}
+
+export function getAllowedNotifPeers(ownerUsername?: string | null): AllowedNotifPeersEntry {
+  const map = readAllAllowedPeersMap();
+  const entry = map[ownerStorageKey(ownerUsername)];
+  return {
+    peerIds: Array.isArray(entry?.peerIds)
+      ? entry.peerIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : [],
+    usernames: Array.isArray(entry?.usernames)
+      ? entry.usernames.filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : [],
+  };
+}
+
+export function syncAllowedPeersToIdb(ownerUsername?: string | null): void {
+  const entry = getAllowedNotifPeers(ownerUsername);
+  void syncDeviceStateKey('allowedNotifPeers', entry);
+}
+
+export function isPeerNotificationAllowed(
+  ownerUsername: string | null | undefined,
+  peerId: string,
+  peerUsername?: string | null
+): boolean {
+  if (!peerId && !peerUsername) return false;
+  const entry = getAllowedNotifPeers(ownerUsername);
+  if (peerId && entry.peerIds.includes(peerId)) return true;
+  const resolvedUser =
+    (peerUsername?.trim().toLowerCase() || (peerId ? peerIdToUsername(peerId) : null)) ?? null;
+  if (resolvedUser && entry.usernames.includes(resolvedUser)) return true;
+  return false;
+}
+
+export function setPeerNotificationAllowed(
+  ownerUsername: string | null | undefined,
+  peerId: string,
+  peerUsername: string | null | undefined,
+  enabled: boolean
+): void {
+  const key = ownerStorageKey(ownerUsername);
+  const map = readAllAllowedPeersMap();
+  const current = getAllowedNotifPeers(ownerUsername);
+  const peerIds = new Set(current.peerIds);
+  const usernames = new Set(current.usernames);
+
+  const resolvedUser =
+    (peerUsername?.trim().toLowerCase() || (peerId ? peerIdToUsername(peerId) : null)) ?? null;
+
+  if (enabled) {
+    if (peerId) peerIds.add(peerId);
+    if (resolvedUser) usernames.add(resolvedUser);
+  } else {
+    if (peerId) peerIds.delete(peerId);
+    if (resolvedUser) usernames.delete(resolvedUser);
+  }
+
+  const nextEntry: AllowedNotifPeersEntry = {
+    peerIds: Array.from(peerIds),
+    usernames: Array.from(usernames),
+  };
+  map[key] = nextEntry;
+
+  try {
+    window.localStorage.setItem(NOTIF_ALLOWED_PEERS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+  void syncDeviceStateKey('allowedNotifPeers', nextEntry);
+
+  const cleanOwner = ownerUsername?.trim().toLowerCase();
+  if (cleanOwner && resolvedUser) {
+    void publishPushAllowToGun(cleanOwner, resolvedUser, enabled);
+  }
+}
+
+export function syncAllAllowedPeersToGun(ownerUsername?: string | null): void {
+  const cleanOwner = ownerUsername?.trim().toLowerCase();
+  if (!cleanOwner) return;
+  const entry = getAllowedNotifPeers(cleanOwner);
+  syncAllowedPeersToIdb(cleanOwner);
+  const targetUsers = new Set<string>(entry.usernames);
+  for (const pid of entry.peerIds) {
+    const inferred = peerIdToUsername(pid);
+    if (inferred) targetUsers.add(inferred);
+  }
+  targetUsers.forEach((u) => {
+    void publishPushAllowToGun(cleanOwner, u, true);
+  });
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -206,6 +336,7 @@ export async function clearWebPushSubscription(username?: string | null): Promis
 
 export async function sendRemoteWebPush(params: {
   toUsername: string;
+  fromUsername: string;
   title: string;
   body: string;
   peerId: string;
@@ -213,9 +344,14 @@ export async function sendRemoteWebPush(params: {
 }): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   const cleanUser = params.toUsername.trim().toLowerCase();
-  if (!cleanUser) return;
+  const cleanFrom = params.fromUsername.trim().toLowerCase();
+  if (!cleanUser || !cleanFrom) return;
 
   try {
+    // Only dispatch Web Push if the recipient explicitly turned ON notifications for this sender
+    const allowed = await isRemotePushAllowedInGun(cleanUser, cleanFrom);
+    if (!allowed) return;
+
     const subscription = await fetchPushSubscriptionFromGun(cleanUser);
     if (!subscription) return;
 

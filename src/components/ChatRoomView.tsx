@@ -1,6 +1,8 @@
 import {
   ArrowLeft,
   ArrowUp,
+  Bell,
+  BellOff,
   Check,
   CheckCheck,
   ChevronLeft,
@@ -60,8 +62,10 @@ interface ChatRoomViewProps {
   isInstalled: boolean;
   isGuestLocked: boolean;
   autoSaveImages: boolean;
+  notificationsOn: boolean;
   innerBackRef?: MutableRefObject<(() => boolean) | null>;
   onToggleAutoSaveImages: (enabled: boolean) => void;
+  onToggleNotifications: () => void | Promise<void>;
   onSelectLanguage: (code: string) => void;
   onRetryTranslate: (messageId: string) => void;
   onBack: () => void;
@@ -87,8 +91,10 @@ export function ChatRoomView({
   isInstalled,
   isGuestLocked,
   autoSaveImages,
+  notificationsOn,
   innerBackRef,
   onToggleAutoSaveImages,
+  onToggleNotifications,
   onSelectLanguage,
   onRetryTranslate,
   onBack,
@@ -901,8 +907,14 @@ export function ChatRoomView({
             </div>
 
             <div className="min-w-0">
-              <p className="truncate text-[15px] font-semibold leading-tight">
-                {thread.peerName}
+              <p className="flex items-center gap-1.5 truncate text-[15px] font-semibold leading-tight">
+                <span className="truncate">{thread.peerName}</span>
+                {notificationsOn && (
+                  <Bell
+                    className="h-3.5 w-3.5 shrink-0 text-emerald-500 dark:text-emerald-400"
+                    aria-label="Notifications on for this chat"
+                  />
+                )}
               </p>
               <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--app-text-muted)]">
                 <span
@@ -990,6 +1002,34 @@ export function ChatRoomView({
                       Language ({myLangOption.name})
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void onToggleNotifications();
+                    }}
+                    className="flex min-h-[44px] w-full items-center justify-between gap-2.5 px-4 text-left text-sm hover:bg-black/5 dark:hover:bg-white/[0.06]"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      {notificationsOn ? (
+                        <Bell className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                      ) : (
+                        <BellOff className="h-4 w-4 text-[var(--app-text-muted)]" aria-hidden="true" />
+                      )}
+                      Notifications
+                    </span>
+                    <span
+                      className={`text-xs font-medium ${
+                        notificationsOn
+                          ? 'text-emerald-600 dark:text-emerald-300'
+                          : 'text-[var(--app-text-muted)]'
+                      }`}
+                    >
+                      {notificationsOn ? 'On' : 'Off'}
+                    </span>
+                  </button>
 
                   <button
                     type="button"

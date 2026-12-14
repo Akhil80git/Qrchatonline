@@ -37,6 +37,20 @@ function openSwDb() {
   });
 }
 
+function isSwPeerAllowed(allowedEntry, peerId, username) {
+  if (!allowedEntry || typeof allowedEntry !== 'object') return false;
+  const peerIds = Array.isArray(allowedEntry.peerIds) ? allowedEntry.peerIds : [];
+  const usernames = Array.isArray(allowedEntry.usernames) ? allowedEntry.usernames : [];
+  if (peerId && peerIds.includes(peerId)) return true;
+  const cleanUser = typeof username === 'string' ? username.trim().toLowerCase() : '';
+  if (cleanUser && usernames.includes(cleanUser)) return true;
+  if (typeof peerId === 'string' && peerId.startsWith('bqr-u-')) {
+    const inferred = peerId.slice(6).toLowerCase();
+    if (inferred && usernames.includes(inferred)) return true;
+  }
+  return false;
+}
+
 async function processPendingDeliveries() {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
@@ -45,7 +59,7 @@ async function processPendingDeliveries() {
   if (!db) return;
 
   try {
-    const { candidateUsernames, notificationsEnabled } = await new Promise((resolve) => {
+    const { candidateUsernames, notificationsEnabled, allowedNotifPeers } = await new Promise((resolve) => {
       try {
         const tx = db.transaction([DEVICE_STATE_STORE, 'directory'], 'readonly');
         const stateStore = tx.objectStore(DEVICE_STATE_STORE);
@@ -53,10 +67,12 @@ async function processPendingDeliveries() {
         const activeReq = stateStore.get('activeUsername');
         const ownerReq = stateStore.get('lastOwnerUsername');
         const notifReq = stateStore.get('notificationsEnabled');
+        const allowedReq = stateStore.get('allowedNotifPeers');
         const allDirReq = dirStore.getAll();
         let activeVal = null;
         let ownerVal = null;
         let notifVal = undefined;
+        let allowedVal = null;
         let dirRows = [];
         activeReq.onsuccess = () => {
           activeVal = activeReq.result && activeReq.result.value ? activeReq.result.value : null;
@@ -66,6 +82,9 @@ async function processPendingDeliveries() {
         };
         notifReq.onsuccess = () => {
           notifVal = notifReq.result ? notifReq.result.value : undefined;
+        };
+        allowedReq.onsuccess = () => {
+          allowedVal = allowedReq.result ? allowedReq.result.value : null;
         };
         allDirReq.onsuccess = () => {
           dirRows = allDirReq.result || [];
@@ -77,17 +96,17 @@ async function processPendingDeliveries() {
           const enabled = notifVal !== false;
           const primary = activeVal || ownerVal;
           if (primary && (validDirSet.size === 0 || validDirSet.has(primary))) {
-            resolve({ candidateUsernames: [primary], notificationsEnabled: enabled });
+            resolve({ candidateUsernames: [primary], notificationsEnabled: enabled, allowedNotifPeers: allowedVal });
             return;
           }
           const localOwners = dirRows
             .filter((u) => u && u.username && u.source !== 'remote')
             .map((u) => u.username);
-          resolve({ candidateUsernames: localOwners, notificationsEnabled: enabled });
+          resolve({ candidateUsernames: localOwners, notificationsEnabled: enabled, allowedNotifPeers: allowedVal });
         };
-        tx.onerror = () => resolve({ candidateUsernames: [], notificationsEnabled: true });
+        tx.onerror = () => resolve({ candidateUsernames: [], notificationsEnabled: true, allowedNotifPeers: null });
       } catch {
-        resolve({ candidateUsernames: [], notificationsEnabled: true });
+        resolve({ candidateUsernames: [], notificationsEnabled: true, allowedNotifPeers: null });
       }
     });
 
@@ -135,19 +154,24 @@ async function processPendingDeliveries() {
         });
       }
 
+      const allowedItems = pendingItems.filter((row) =>
+        isSwPeerAllowed(allowedNotifPeers, row.fromPeerId, row.fromUsername)
+      );
+
       if (
         notificationsEnabled &&
+        allowedItems.length > 0 &&
         !hasFocusedClient &&
         self.registration &&
         typeof self.registration.showNotification === 'function' &&
         typeof Notification !== 'undefined' &&
         Notification.permission === 'granted'
       ) {
-        const latest = pendingItems[pendingItems.length - 1];
+        const latest = allowedItems[allowedItems.length - 1];
         const senderLabel = latest.fromDisplayName || `@${latest.fromUsername}`;
         const body =
-          pendingItems.length > 1
-            ? `${pendingItems.length} new messages & photos delivered`
+          allowedItems.length > 1
+            ? `${allowedItems.length} new messages & photos delivered`
             : latest.kind === 'image'
               ? 'Sent you a photo'
               : latest.text;
@@ -193,19 +217,32 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     (async () => {
       let enabled = true;
+      let allowedNotifPeers = null;
       const db = await openSwDb();
       if (db) {
         try {
-          enabled = await new Promise((resolve) => {
+          const state = await new Promise((resolve) => {
             try {
               const tx = db.transaction([DEVICE_STATE_STORE], 'readonly');
-              const req = tx.objectStore(DEVICE_STATE_STORE).get('notificationsEnabled');
-              req.onsuccess = () => resolve(req.result ? req.result.value !== false : true);
-              req.onerror = () => resolve(true);
+              const store = tx.objectStore(DEVICE_STATE_STORE);
+              const notifReq = store.get('notificationsEnabled');
+              const allowedReq = store.get('allowedNotifPeers');
+              let notifVal = true;
+              let allowedVal = null;
+              notifReq.onsuccess = () => {
+                notifVal = notifReq.result ? notifReq.result.value !== false : true;
+              };
+              allowedReq.onsuccess = () => {
+                allowedVal = allowedReq.result ? allowedReq.result.value : null;
+              };
+              tx.oncomplete = () => resolve({ enabled: notifVal, allowedNotifPeers: allowedVal });
+              tx.onerror = () => resolve({ enabled: true, allowedNotifPeers: null });
             } catch {
-              resolve(true);
+              resolve({ enabled: true, allowedNotifPeers: null });
             }
           });
+          enabled = state.enabled;
+          allowedNotifPeers = state.allowedNotifPeers;
         } finally {
           db.close();
         }
@@ -224,6 +261,10 @@ self.addEventListener('push', (event) => {
       const title = typeof data.title === 'string' && data.title ? data.title : 'BlinkQR';
       const body = typeof data.body === 'string' && data.body ? data.body : 'New message received';
       const peerId = typeof data.peerId === 'string' && data.peerId ? data.peerId : null;
+
+      if (peerId && !isSwPeerAllowed(allowedNotifPeers, peerId, null)) {
+        return;
+      }
 
       const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const client of clients) {

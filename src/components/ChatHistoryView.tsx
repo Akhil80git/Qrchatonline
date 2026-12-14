@@ -1,4 +1,4 @@
-import { Download, Globe, Image as ImageIcon, MessageSquare, Trash2 } from 'lucide-react';
+import { Bell, Download, Globe, Image as ImageIcon, MessageSquare, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { ChatThread, PeerConnectionState, UserProfile } from '../types';
 import { formatThreadTime, getAvatarGradient, getInitials } from '../utils/chatStorage';
@@ -15,6 +15,7 @@ interface ChatHistoryViewProps {
   onRequestInstall: () => void;
   onOpenScanner: () => void;
   onOpenOnlineUsers: () => void;
+  isThreadNotifOn?: (thread: ChatThread) => boolean;
 }
 
 export function ChatHistoryView({
@@ -29,6 +30,7 @@ export function ChatHistoryView({
   onRequestInstall,
   onOpenScanner,
   onOpenOnlineUsers,
+  isThreadNotifOn,
 }: ChatHistoryViewProps) {
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
@@ -205,6 +207,12 @@ export function ChatHistoryView({
                         <span className="truncate text-[15px] font-medium text-[var(--app-text)]">
                           {thread.peerName}
                         </span>
+                        {isThreadNotifOn?.(thread) && (
+                          <Bell
+                            className="h-3.5 w-3.5 shrink-0 self-center text-emerald-500 dark:text-emerald-400"
+                            aria-label="Notifications on"
+                          />
+                        )}
                         {thread.peerUsername && (
                           <span className="truncate font-mono text-[11px] text-[var(--app-text-muted)]">
                             @{thread.peerUsername}

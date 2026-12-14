@@ -172,11 +172,11 @@ export function SettingsModal({ settings, currentUsername, onChange, onClose }: 
                         ? 'Blocked in browser settings — allow notifications for this site to receive alerts.'
                         : notifEnabled
                           ? pushSubscribed
-                            ? 'Web Push active — alerts arrive in your phone notification bar even when the app is closed.'
+                            ? 'Web Push active — open any chat’s ⋮ menu and turn Notifications On for important contacts.'
                             : serverConfigured === false
-                              ? 'Active while app is open or minimized. Add VAPID keys in Vercel Settings for closed-app push.'
-                              : 'On — new chats & photos pop up in your phone notification bar even while using other apps.'
-                          : 'Turn on to get real notification bar alerts whenever anyone sends you a chat or photo.'}
+                              ? 'Active while open or minimized. Open any chat’s ⋮ menu to choose who can notify you.'
+                              : 'On — open any chat’s ⋮ menu and turn Notifications On only for contacts you want alerts from.'
+                          : 'Allow notifications, then open any important chat’s ⋮ menu to turn alerts On for that person.'}
                     </p>
                   </div>
                 </div>

@@ -932,4 +932,98 @@ export async function fetchPushSubscriptionFromGun(
   });
 }
 
+const pushAllowCache = new Map<string, { allowed: boolean; fetchedAt: number }>();
 
+async function computePushPairHash(
+  receiverUsername: string,
+  senderUsername: string
+): Promise<string> {
+  const rec = receiverUsername.trim().toLowerCase();
+  const snd = senderUsername.trim().toLowerCase();
+  const raw = `blinkqr_allow_v1:${rec}:${snd}`;
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const bytes = new TextEncoder().encode(raw);
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16)}${(h2 >>> 0).toString(16)}`;
+}
+
+export function publishPushAllowToGun(
+  receiverUsername: string,
+  senderUsername: string,
+  allowed: boolean
+): Promise<boolean> {
+  const rec = receiverUsername.trim().toLowerCase();
+  const snd = senderUsername.trim().toLowerCase();
+  if (!rec || !snd) return Promise.resolve(false);
+
+  return trackGunWrite(
+    (async () => {
+      const pairHash = await computePushPairHash(rec, snd);
+      pushAllowCache.set(pairHash, { allowed, fetchedAt: Date.now() });
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+      await ensureRelayConnected(1200);
+      await gunPutWithTimeout(
+        getGunRoot().get('pushallow').get(pairHash),
+        {
+          allowed,
+          updatedAt: Date.now(),
+        },
+        900
+      );
+      return true;
+    })()
+  );
+}
+
+export async function isRemotePushAllowedInGun(
+  receiverUsername: string,
+  senderUsername: string
+): Promise<boolean> {
+  const rec = receiverUsername.trim().toLowerCase();
+  const snd = senderUsername.trim().toLowerCase();
+  if (!rec || !snd) return false;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+
+  const pairHash = await computePushPairHash(rec, snd);
+  const cached = pushAllowCache.get(pairHash);
+  if (cached && Date.now() - cached.fetchedAt < 15_000) {
+    return cached.allowed;
+  }
+
+  await ensureRelayConnected(1000);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (val: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      pushAllowCache.set(pairHash, { allowed: val, fetchedAt: Date.now() });
+      resolve(val);
+    };
+    const timer = window.setTimeout(() => finish(false), 1100);
+
+    try {
+      getGunRoot()
+        .get('pushallow')
+        .get(pairHash)
+        .once((raw: unknown) => {
+          if (!raw || typeof raw !== 'object') return;
+          const allowed = (raw as { allowed?: unknown }).allowed === true;
+          finish(allowed);
+        });
+    } catch {
+      finish(false);
+    }
+  });
+}

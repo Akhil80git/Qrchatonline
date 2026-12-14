@@ -48,6 +48,14 @@ import {
   loadImagePrivacySettings,
   saveImagePrivacySettings,
 } from './utils/mediaPrivacy';
+import {
+  ensureWebPushSubscription,
+  isNotificationsActive,
+  isPeerNotificationAllowed,
+  setPeerNotificationAllowed,
+  toggleSystemNotifications,
+} from './utils/notifications';
+import { peerIdToUsername } from './utils/userDirectory';
 
 export default function App() {
   const initialTargetRef = useRef<ParsedPeerTarget | null | undefined>(undefined);
@@ -128,6 +136,7 @@ export default function App() {
     peerId: string;
     peerName: string;
   } | null>(null);
+  const [notifAllowVersion, setNotifAllowVersion] = useState(0);
 
   // Mobile system Back button & gesture history stack management
   const chatInnerBackRef = useRef<(() => boolean) | null>(null);
@@ -434,6 +443,30 @@ export default function App() {
     await deleteAccount();
   }, [deleteAccount]);
 
+  const handleTogglePeerNotifications = useCallback(
+    async (peerId: string, peerUsername?: string | null) => {
+      const owner = currentUser?.username ?? null;
+      const resolvedPeerUser = peerUsername || peerIdToUsername(peerId);
+      const currentlyOn = isPeerNotificationAllowed(owner, peerId, resolvedPeerUser);
+
+      if (!currentlyOn) {
+        if (!isNotificationsActive()) {
+          const res = await toggleSystemNotifications(true, owner);
+          if (!res.enabled || res.permission !== 'granted') {
+            return;
+          }
+        } else if (owner) {
+          void ensureWebPushSubscription(owner);
+        }
+        setPeerNotificationAllowed(owner, peerId, resolvedPeerUser, true);
+      } else {
+        setPeerNotificationAllowed(owner, peerId, resolvedPeerUser, false);
+      }
+      setNotifAllowVersion((v) => v + 1);
+    },
+    [currentUser?.username]
+  );
+
   const activeThread = activePeerId
     ? threads[activePeerId] ?? {
         peerId: activePeerId,
@@ -565,6 +598,14 @@ export default function App() {
                   onRequestInstall={handleRequestInstall}
                   onOpenScanner={() => setActiveTab('scan')}
                   onOpenOnlineUsers={() => setActiveTab('online')}
+                  isThreadNotifOn={(t) => {
+                    void notifAllowVersion;
+                    return isPeerNotificationAllowed(
+                      currentUser?.username ?? null,
+                      t.peerId,
+                      t.peerUsername
+                    );
+                  }}
                 />
               )}
               {activeTab === 'online' && (
@@ -733,8 +774,19 @@ export default function App() {
               isInstalled={isInstalled}
               isGuestLocked={guestLocked}
               autoSaveImages={autoSaveImages}
+              notificationsOn={(() => {
+                void notifAllowVersion;
+                return isPeerNotificationAllowed(
+                  currentUser?.username ?? null,
+                  activeThread.peerId,
+                  activeThread.peerUsername
+                );
+              })()}
               innerBackRef={chatInnerBackRef}
               onToggleAutoSaveImages={setAutoSaveImages}
+              onToggleNotifications={() =>
+                handleTogglePeerNotifications(activeThread.peerId, activeThread.peerUsername)
+              }
               onSelectLanguage={setPreferredLanguage}
               onRetryTranslate={(msgId) => retryTranslateMessage(activeThread.peerId, msgId)}
               onBack={() => setActivePeerId(null)}
