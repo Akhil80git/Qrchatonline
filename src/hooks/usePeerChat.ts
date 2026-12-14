@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   ChatThread,
   GossipUserRecord,
+  ImagePrivacySettings,
   MailboxItem,
   NodeStatus,
   PeerConnectionState,
@@ -70,6 +71,7 @@ interface UsePeerChatOptions {
   isGuestSession: boolean;
   activePeerId: string | null;
   currentUser: UserProfile | null;
+  imagePrivacy: ImagePrivacySettings;
   onMergeUsers: (users: GossipUserRecord[]) => void;
   getDirectorySnapshot: () => GossipUserRecord[];
   onAutoOpenPeer: (peerId: string) => void;
@@ -105,6 +107,7 @@ export function usePeerChat({
   isGuestSession,
   activePeerId,
   currentUser,
+  imagePrivacy,
   onMergeUsers,
   getDirectorySnapshot,
   onAutoOpenPeer,
@@ -178,6 +181,9 @@ export function usePeerChat({
         height: number;
         thumb: string;
         blob: Blob;
+        allowDownload: boolean;
+        viewDurationSec: number;
+        protectScreenshot: boolean;
       }>
     >
   >(new Map());
@@ -203,6 +209,7 @@ export function usePeerChat({
   const isInstalledRef = useRef<boolean>(isInstalled);
   const canPersistRef = useRef<boolean>(canPersist);
   const currentUserRef = useRef<UserProfile | null>(currentUser);
+  const imagePrivacyRef = useRef<ImagePrivacySettings>(imagePrivacy);
   const autoSaveRef = useRef<boolean>(autoSaveImages);
   const threadsRef = useRef<Record<string, ChatThread>>(threads);
   const onAutoOpenRef = useRef(onAutoOpenPeer);
@@ -217,6 +224,7 @@ export function usePeerChat({
   isInstalledRef.current = isInstalled;
   canPersistRef.current = canPersist;
   currentUserRef.current = currentUser;
+  imagePrivacyRef.current = imagePrivacy;
   autoSaveRef.current = autoSaveImages;
   threadsRef.current = threads;
   onAutoOpenRef.current = onAutoOpenPeer;
@@ -503,6 +511,9 @@ export function usePeerChat({
                   imageWidth: item.width,
                   imageHeight: item.height,
                   imageBytes: item.bytes ?? imageBlob?.size,
+                  allowDownload: item.allowDownload !== false,
+                  viewDurationSec: typeof item.viewDurationSec === 'number' ? item.viewDurationSec : 0,
+                  protectScreenshot: item.protectScreenshot !== false,
                   transferring: false,
                   ts: item.ts,
                 }
@@ -929,6 +940,9 @@ export function usePeerChat({
               imageWidth: packet.width,
               imageHeight: packet.height,
               imageBytes: packet.totalBytes,
+              allowDownload: packet.allowDownload !== false,
+              viewDurationSec: typeof packet.viewDurationSec === 'number' ? packet.viewDurationSec : 0,
+              protectScreenshot: packet.protectScreenshot !== false,
               transferring: true,
               ts,
             };
@@ -990,9 +1004,11 @@ export function usePeerChat({
               });
             }
 
-            const autoSaved = autoSaveRef.current
-              ? enqueueAutoGallerySave(blob, buf.meta.fileName)
-              : false;
+            const allowDl = buf.meta.allowDownload !== false;
+            const autoSaved =
+              allowDl && autoSaveRef.current
+                ? enqueueAutoGallerySave(blob, buf.meta.fileName)
+                : false;
 
             setThreads((prev) => {
               const existing = prev[peerId];
@@ -1007,6 +1023,12 @@ export function usePeerChat({
                           ...m,
                           imageUrl: objectUrl,
                           imageBytes: blob.size,
+                          allowDownload: allowDl,
+                          viewDurationSec:
+                            typeof buf.meta.viewDurationSec === 'number'
+                              ? buf.meta.viewDurationSec
+                              : m.viewDurationSec,
+                          protectScreenshot: buf.meta.protectScreenshot !== false,
                           transferring: false,
                           transferFailed: false,
                           savedToDevice: autoSaved || m.savedToDevice,
@@ -1139,6 +1161,9 @@ export function usePeerChat({
         height: number;
         thumb: string;
         blob: Blob;
+        allowDownload: boolean;
+        viewDurationSec: number;
+        protectScreenshot: boolean;
       }
     ) => {
       if (!isConnHealthy(conn)) {
@@ -1173,6 +1198,9 @@ export function usePeerChat({
           totalBytes: item.blob.size,
           totalChunks: chunks.length,
           thumb: item.thumb || undefined,
+          allowDownload: item.allowDownload,
+          viewDurationSec: item.viewDurationSec,
+          protectScreenshot: item.protectScreenshot,
         };
         conn.send(startPacket);
 
@@ -1275,6 +1303,9 @@ export function usePeerChat({
         height: number;
         thumb: string;
         blob: Blob;
+        allowDownload: boolean;
+        viewDurationSec: number;
+        protectScreenshot: boolean;
       }
     ) => {
       const prevChain = imageSendChainRef.current.get(peerId) ?? Promise.resolve();
@@ -1969,6 +2000,7 @@ export function usePeerChat({
       const targetUsernameSnapshot =
         threadsRef.current[peerId]?.peerUsername || peerIdToUsername(peerId);
       const canPersistSnapshot = canPersistRef.current;
+      const policySnapshot = imagePrivacyRef.current;
 
       const conn = connsRef.current.get(peerId);
       if (!isConnHealthy(conn)) {
@@ -2028,6 +2060,9 @@ export function usePeerChat({
             imageWidth: prep.width,
             imageHeight: prep.height,
             imageBytes: prep.blob.size,
+            allowDownload: policySnapshot.allowDownload,
+            viewDurationSec: policySnapshot.viewDurationSec,
+            protectScreenshot: policySnapshot.protectScreenshot,
             transferring: openNow,
             ts,
             status: openNow ? 'sent' : 'sending',
@@ -2072,6 +2107,9 @@ export function usePeerChat({
               thumb: prep.thumbDataUrl,
               blob: prep.blob,
               bytes: prep.blob.size,
+              allowDownload: policySnapshot.allowDownload,
+              viewDurationSec: policySnapshot.viewDurationSec,
+              protectScreenshot: policySnapshot.protectScreenshot,
               ts,
               delivered: false,
             };
@@ -2094,6 +2132,9 @@ export function usePeerChat({
             height: prep.height,
             thumb: prep.thumbDataUrl,
             blob: prep.blob,
+            allowDownload: policySnapshot.allowDownload,
+            viewDurationSec: policySnapshot.viewDurationSec,
+            protectScreenshot: policySnapshot.protectScreenshot,
           });
         }
       };
@@ -2125,6 +2166,7 @@ export function usePeerChat({
   const saveImageMessage = useCallback(async (peerId: string, messageId: string) => {
     const msg = threadsRef.current[peerId]?.messages.find((m) => m.id === messageId);
     if (!msg || msg.kind !== 'image') return false;
+    if (msg.sender === 'peer' && msg.allowDownload === false) return false;
 
     let blob = getRuntimeMedia(messageId)?.blob;
     if (!blob && msg.imageUrl) {
@@ -2154,7 +2196,136 @@ export function usePeerChat({
       });
     }
     return ok;
-  }, []);
+  }, [setThreads]);
+
+  const markImageViewed = useCallback(
+    (peerId: string, messageId: string) => {
+      const now = Date.now();
+      setThreads((prev) => {
+        const existing = prev[peerId];
+        if (!existing) return prev;
+        let changed = false;
+        const nextMsgs = existing.messages.map((m) => {
+          if (m.id !== messageId || m.kind !== 'image' || m.sender !== 'peer') return m;
+          if (m.viewedAt) return m;
+          changed = true;
+          const dur =
+            typeof m.viewDurationSec === 'number' && m.viewDurationSec > 0
+              ? m.viewDurationSec
+              : 0;
+          return {
+            ...m,
+            viewedAt: now,
+            expiresAt: dur > 0 ? now + dur * 1000 : undefined,
+          };
+        });
+        if (!changed) return prev;
+        return { ...prev, [peerId]: { ...existing, messages: nextMsgs } };
+      });
+    },
+    [setThreads]
+  );
+
+  // Automatically delete expired timed photos when their countdown finishes
+  useEffect(() => {
+    let earliestExpiry = Infinity;
+    const now = Date.now();
+    const expiredItems: Array<{ peerId: string; id: string }> = [];
+
+    for (const [pid, thread] of Object.entries(threads)) {
+      for (const m of thread.messages) {
+        if (typeof m.expiresAt === 'number') {
+          if (m.expiresAt <= now) {
+            expiredItems.push({ peerId: pid, id: m.id });
+          } else if (m.expiresAt < earliestExpiry) {
+            earliestExpiry = m.expiresAt;
+          }
+        }
+      }
+    }
+
+    if (expiredItems.length > 0) {
+      for (const item of expiredItems) {
+        revokeRuntimeMedia(item.id);
+        if (canPersistRef.current) {
+          void deletePersistedMediaById(item.id);
+        }
+      }
+      const expiredByPeer = new Map<string, Set<string>>();
+      for (const item of expiredItems) {
+        const set = expiredByPeer.get(item.peerId) ?? new Set<string>();
+        set.add(item.id);
+        expiredByPeer.set(item.peerId, set);
+      }
+      setThreads((prev) => {
+        let changed = false;
+        const next: Record<string, ChatThread> = {};
+        for (const [pid, t] of Object.entries(prev)) {
+          const dropSet = expiredByPeer.get(pid);
+          if (!dropSet) {
+            next[pid] = t;
+            continue;
+          }
+          const filtered = t.messages.filter((m) => !dropSet.has(m.id));
+          if (filtered.length !== t.messages.length) {
+            changed = true;
+            next[pid] = { ...t, messages: filtered };
+          } else {
+            next[pid] = t;
+          }
+        }
+        return changed ? next : prev;
+      });
+      return;
+    }
+
+    if (!Number.isFinite(earliestExpiry)) return;
+    const delayMs = Math.max(200, Math.min(earliestExpiry - now + 40, 60_000));
+    const timer = window.setTimeout(() => {
+      const tsNow = Date.now();
+      const dueIds: Array<{ peerId: string; id: string }> = [];
+      for (const [pid, t] of Object.entries(threadsRef.current)) {
+        for (const m of t.messages) {
+          if (typeof m.expiresAt === 'number' && m.expiresAt <= tsNow) {
+            dueIds.push({ peerId: pid, id: m.id });
+          }
+        }
+      }
+      if (dueIds.length === 0) return;
+      for (const item of dueIds) {
+        revokeRuntimeMedia(item.id);
+        if (canPersistRef.current) {
+          void deletePersistedMediaById(item.id);
+        }
+      }
+      const byPeer = new Map<string, Set<string>>();
+      for (const item of dueIds) {
+        const set = byPeer.get(item.peerId) ?? new Set<string>();
+        set.add(item.id);
+        byPeer.set(item.peerId, set);
+      }
+      setThreads((prev) => {
+        let changed = false;
+        const next: Record<string, ChatThread> = {};
+        for (const [pid, t] of Object.entries(prev)) {
+          const dropSet = byPeer.get(pid);
+          if (!dropSet) {
+            next[pid] = t;
+            continue;
+          }
+          const filtered = t.messages.filter((m) => !dropSet.has(m.id));
+          if (filtered.length !== t.messages.length) {
+            changed = true;
+            next[pid] = { ...t, messages: filtered };
+          } else {
+            next[pid] = t;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [threads, setThreads]);
 
   const setAutoSaveImages = useCallback((enabled: boolean) => {
     autoSaveRef.current = enabled;
@@ -2361,6 +2532,7 @@ export function usePeerChat({
     sendMessage,
     sendImages,
     saveImageMessage,
+    markImageViewed,
     autoSaveImages,
     setAutoSaveImages,
     sendTyping,

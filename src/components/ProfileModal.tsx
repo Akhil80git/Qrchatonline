@@ -184,11 +184,15 @@ export function ProfileModal({
           borderColor: 'var(--app-border)',
           color: 'var(--app-text)',
         }}
-        className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-3xl border p-6 shadow-2xl"
+        className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
+        {/* Fixed Header with standalone Close button that never scrolls away */}
+        <div
+          style={{ borderColor: 'var(--app-border)' }}
+          className="flex shrink-0 items-center justify-between gap-3 border-b px-6 py-4"
+        >
+          <div className="flex min-w-0 items-center gap-3">
             {currentUser ? (
               <div
                 className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/15 bg-gradient-to-br text-sm font-semibold text-white ${getAvatarGradient(
@@ -202,11 +206,11 @@ export function ProfileModal({
                 <UserPlus className="h-5 w-5" aria-hidden="true" />
               </div>
             )}
-            <div>
-              <h2 id="profile-modal-title" className="font-display text-lg font-semibold">
+            <div className="min-w-0">
+              <h2 id="profile-modal-title" className="font-display truncate text-lg font-semibold">
                 {currentUser ? 'Your Profile' : authMode === 'create' ? 'Create Profile' : 'Sign In'}
               </h2>
-              <p className="text-xs text-[var(--app-text-muted)]">
+              <p className="truncate text-xs text-[var(--app-text-muted)]">
                 {currentUser
                   ? `@${currentUser.username} · Unique handle & appearance`
                   : 'Pick a unique username or customize your look'}
@@ -218,11 +222,18 @@ export function ProfileModal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="-mr-2 -mt-2 flex h-10 w-10 items-center justify-center rounded-xl text-[var(--app-text-muted)] hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10"
+            style={{
+              backgroundColor: 'var(--app-surface-2)',
+              borderColor: 'var(--app-border)',
+            }}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border text-[var(--app-text-muted)] transition-colors hover:text-[var(--app-text)]"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
+
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto overscroll-contain p-6">
 
         {!currentUser && (
           <div
@@ -642,6 +653,7 @@ export function ProfileModal({
             )}
           </div>
         )}
+        </div>
       </div>
     </div>
   );

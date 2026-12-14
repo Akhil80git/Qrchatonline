@@ -198,17 +198,20 @@ export function loadSavedThreads(username?: string | null): Record<string, ChatT
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object') return {};
+    const now = Date.now();
     const normalized: Record<string, ChatThread> = {};
     for (const [peerId, thread] of Object.entries(parsed as Record<string, ChatThread>)) {
       normalized[peerId] = {
         ...thread,
-        messages: (thread.messages ?? []).map((m) => ({
-          ...m,
-          rawText: typeof m.rawText === 'string' ? m.rawText : m.text,
-          translating: false,
-          transferring: false,
-          imageUrl: m.kind === 'image' ? m.imageThumb || undefined : undefined,
-        })),
+        messages: (thread.messages ?? [])
+          .filter((m) => !(typeof m.expiresAt === 'number' && m.expiresAt <= now))
+          .map((m) => ({
+            ...m,
+            rawText: typeof m.rawText === 'string' ? m.rawText : m.text,
+            translating: false,
+            transferring: false,
+            imageUrl: m.kind === 'image' ? m.imageThumb || undefined : undefined,
+          })),
       };
     }
     return normalized;

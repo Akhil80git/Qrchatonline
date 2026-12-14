@@ -22,6 +22,11 @@ export interface ChatMessage {
   transferring?: boolean;
   transferFailed?: boolean;
   savedToDevice?: boolean;
+  allowDownload?: boolean;
+  viewDurationSec?: number;
+  protectScreenshot?: boolean;
+  viewedAt?: number;
+  expiresAt?: number;
   ts: number;
   status?: MessageStatus;
 }
@@ -65,6 +70,9 @@ export interface MailboxItem {
   imageData?: ArrayBuffer;
   blob?: Blob;
   bytes?: number;
+  allowDownload?: boolean;
+  viewDurationSec?: number;
+  protectScreenshot?: boolean;
   ts: number;
   delivered: boolean;
 }
@@ -96,6 +104,12 @@ export interface AppearanceSettings {
   fontPreset: FontPresetId;
 }
 
+export interface ImagePrivacySettings {
+  allowDownload: boolean;
+  viewDurationSec: number;
+  protectScreenshot: boolean;
+}
+
 export interface GossipUserRecord {
   username: string;
   displayName: string;
@@ -123,6 +137,9 @@ export type WirePacket =
       totalBytes: number;
       totalChunks: number;
       thumb?: string;
+      allowDownload?: boolean;
+      viewDurationSec?: number;
+      protectScreenshot?: boolean;
     }
   | { type: 'img-chunk'; id: string; index: number; data: string }
   | { type: 'img-end'; id: string }

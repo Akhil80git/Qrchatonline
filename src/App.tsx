@@ -5,6 +5,7 @@ import {
   Mic,
   QrCode,
   ScanLine,
+  Settings,
   User,
   X,
 } from 'lucide-react';
@@ -16,6 +17,7 @@ import { MyQRView } from './components/MyQRView';
 import { OnlineUsersView } from './components/OnlineUsersView';
 import { ProfileModal } from './components/ProfileModal';
 import { QRScannerView } from './components/QRScannerView';
+import { SettingsModal } from './components/SettingsModal';
 import { SplitVoiceView } from './components/SplitVoiceView';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePeerChat } from './hooks/usePeerChat';
@@ -26,6 +28,7 @@ import type {
   AppTab,
   BgPresetId,
   FontPresetId,
+  ImagePrivacySettings,
   ParsedPeerTarget,
   ThemeMode,
 } from './types';
@@ -41,6 +44,10 @@ import {
   loadAppearanceSettings,
   saveAppearanceSettings,
 } from './utils/themeSettings';
+import {
+  loadImagePrivacySettings,
+  saveImagePrivacySettings,
+} from './utils/mediaPrivacy';
 
 export default function App() {
   const initialTargetRef = useRef<ParsedPeerTarget | null | undefined>(undefined);
@@ -55,11 +62,18 @@ export default function App() {
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     loadAppearanceSettings()
   );
+  const [imagePrivacy, setImagePrivacy] = useState<ImagePrivacySettings>(() =>
+    loadImagePrivacySettings()
+  );
 
   useEffect(() => {
     applyAppearanceToDocument(appearance);
     saveAppearanceSettings(appearance);
   }, [appearance]);
+
+  useEffect(() => {
+    saveImagePrivacySettings(imagePrivacy);
+  }, [imagePrivacy]);
 
   const handleChangeTheme = useCallback((theme: ThemeMode) => {
     setAppearance((prev) => ({ ...prev, theme }));
@@ -101,6 +115,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('chats');
   const [splitVoiceOpen, setSplitVoiceOpen] = useState(false);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState<boolean>(
     () => !currentUser && !initialTarget
   );
@@ -115,6 +130,7 @@ export default function App() {
   const ignoreNextPopRef = useRef(0);
   const latestUiStateRef = useRef({
     showInstallGuide,
+    showSettingsModal,
     showProfileModal,
     activePeerId,
     guestLocked,
@@ -123,6 +139,7 @@ export default function App() {
   });
   latestUiStateRef.current = {
     showInstallGuide,
+    showSettingsModal,
     showProfileModal,
     activePeerId,
     guestLocked,
@@ -135,6 +152,7 @@ export default function App() {
     (splitVoiceOpen ? 1 : 0) +
     (activePeerId && !guestLocked ? 1 : 0) +
     (showProfileModal ? 1 : 0) +
+    (showSettingsModal ? 1 : 0) +
     (showInstallGuide ? 1 : 0);
 
   const prevDesiredDepthRef = useRef(desiredHistoryDepth);
@@ -176,6 +194,11 @@ export default function App() {
       if (cur.showInstallGuide) {
         prevDesiredDepthRef.current = Math.max(0, prevDesiredDepthRef.current - 1);
         setShowInstallGuide(false);
+        return;
+      }
+      if (cur.showSettingsModal) {
+        prevDesiredDepthRef.current = Math.max(0, prevDesiredDepthRef.current - 1);
+        setShowSettingsModal(false);
         return;
       }
       if (cur.showProfileModal) {
@@ -245,6 +268,7 @@ export default function App() {
     sendMessage,
     sendImages,
     saveImageMessage,
+    markImageViewed,
     autoSaveImages,
     setAutoSaveImages,
     sendTyping,
@@ -259,6 +283,7 @@ export default function App() {
     isGuestSession: Boolean(initialTarget) && !detectStandaloneMode() && !currentUser,
     activePeerId,
     currentUser,
+    imagePrivacy,
     onMergeUsers: mergeDiscoveredUsers,
     getDirectorySnapshot,
     onAutoOpenPeer: handleAutoOpenPeer,
@@ -532,7 +557,7 @@ export default function App() {
             </main>
           )}
 
-          {/* Bottom Tab Bar: Chats · Online · Profile Circle ONLY */}
+          {/* Bottom Tab Bar: Chats · Online · Profile Circle + Settings Icon */}
           {!activeThread && (
             <nav
               aria-label="Bottom Navigation"
@@ -542,7 +567,7 @@ export default function App() {
               }}
               className="pb-safe fixed bottom-0 left-0 right-0 z-20 border-t backdrop-blur-md"
             >
-              <div className="mx-auto grid h-16 max-w-2xl grid-cols-3 items-center">
+              <div className="mx-auto grid h-16 max-w-2xl grid-cols-[1fr_1fr_auto] items-center px-3 sm:px-5">
                 <button
                   type="button"
                   onClick={() => setActiveTab('chats')}
@@ -586,8 +611,8 @@ export default function App() {
                   </span>
                 </button>
 
-                {/* Circle-only Profile Trigger */}
-                <div className="flex h-full items-center justify-center">
+                {/* Circle-only Profile Trigger + Photo Privacy Settings Button */}
+                <div className="flex h-full items-center justify-end gap-2 pr-1">
                   <button
                     type="button"
                     onClick={() => setShowProfileModal(true)}
@@ -626,6 +651,25 @@ export default function App() {
                       </span>
                     )}
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowSettingsModal(true)}
+                    aria-label="Open photo privacy settings"
+                    className={`relative flex h-11 w-11 items-center justify-center rounded-full border transition-colors active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+                      showSettingsModal
+                        ? 'border-violet-500/60 bg-violet-500/15 text-violet-600 dark:text-violet-300'
+                        : 'border-[var(--app-border)] bg-[var(--app-surface-2)] text-[var(--app-text-muted)] hover:text-[var(--app-text)]'
+                    }`}
+                  >
+                    <Settings className="h-5 w-5" aria-hidden="true" />
+                    {(!imagePrivacy.allowDownload || imagePrivacy.viewDurationSec > 0) && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-violet-500"
+                      />
+                    )}
+                  </button>
                 </div>
               </div>
             </nav>
@@ -636,6 +680,7 @@ export default function App() {
             <ChatRoomView
               thread={activeThread}
               myLanguage={preferredLanguage}
+              viewerLabel={currentUser?.username || displayName || undefined}
               connectionState={connectionStates[activeThread.peerId] ?? 'idle'}
               isTyping={Boolean(typingPeers[activeThread.peerId])}
               errorHint={errorHints[activeThread.peerId]}
@@ -658,6 +703,7 @@ export default function App() {
               onSendMessage={(text) => sendMessage(activeThread.peerId, text)}
               onSendImages={(files) => sendImages(activeThread.peerId, files)}
               onSaveImage={(msgId) => saveImageMessage(activeThread.peerId, msgId)}
+              onViewImage={(msgId) => markImageViewed(activeThread.peerId, msgId)}
               onTypingChange={(active) => sendTyping(activeThread.peerId, active)}
               onDeleteMessage={(msgId, forEveryone) =>
                 deleteMessage(activeThread.peerId, msgId, forEveryone)
@@ -737,6 +783,15 @@ export default function App() {
           onUpdateProfile={updateProfile}
           onLogout={handleLogout}
           onDeleteAccount={handleDeleteAccount}
+        />
+      )}
+
+      {/* Photo Privacy Settings Modal */}
+      {showSettingsModal && (
+        <SettingsModal
+          settings={imagePrivacy}
+          onChange={setImagePrivacy}
+          onClose={() => setShowSettingsModal(false)}
         />
       )}
 

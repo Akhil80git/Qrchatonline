@@ -356,6 +356,9 @@ async function pushMailboxItemToGunInternal(item: MailboxItem): Promise<boolean>
         bytes: prepared.blob.size,
         thumb: safeThumb,
         totalChunks: chunks.length,
+        allowDownload: item.allowDownload !== false,
+        viewDurationSec: typeof item.viewDurationSec === 'number' ? item.viewDurationSec : 60,
+        protectScreenshot: item.protectScreenshot !== false,
         ts: item.ts,
         cleared: false,
       },
@@ -619,6 +622,10 @@ export function subscribeInboxFromGun(
           thumb: typeof rec.thumb === 'string' && rec.thumb ? rec.thumb : undefined,
           imageData,
           bytes: imageData.byteLength,
+          allowDownload: typeof rec.allowDownload === 'boolean' ? rec.allowDownload : true,
+          viewDurationSec: typeof rec.viewDurationSec === 'number' ? rec.viewDurationSec : 0,
+          protectScreenshot:
+            typeof rec.protectScreenshot === 'boolean' ? rec.protectScreenshot : true,
           ts,
           delivered: false,
         };

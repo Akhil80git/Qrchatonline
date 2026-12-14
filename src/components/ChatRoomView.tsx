@@ -8,15 +8,18 @@ import {
   Clock,
   Copy,
   Download,
+  Eye,
   ImagePlus,
   Languages,
   Loader2,
+  Lock,
   LogOut,
   Mic,
   MoreHorizontal,
   MoreVertical,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   Trash2,
   X,
 } from 'lucide-react';
@@ -36,6 +39,7 @@ import {
 import type { ChatThread, PeerConnectionState } from '../types';
 import { formatMessageTime, getAvatarGradient, getInitials } from '../utils/chatStorage';
 import { getLanguageByCode, isRtlLanguage } from '../utils/languages';
+import { formatCountdownRemaining, formatDurationLabel } from '../utils/mediaPrivacy';
 import {
   buildTranscriptFromResults,
   formatVoiceDuration,
@@ -49,6 +53,7 @@ import { LanguagePicker } from './LanguagePicker';
 interface ChatRoomViewProps {
   thread: ChatThread;
   myLanguage: string | null;
+  viewerLabel?: string;
   connectionState: PeerConnectionState;
   isTyping: boolean;
   errorHint?: string;
@@ -65,6 +70,7 @@ interface ChatRoomViewProps {
   onSendMessage: (text: string) => void;
   onSendImages: (files: File[]) => void | Promise<void>;
   onSaveImage: (messageId: string) => Promise<boolean>;
+  onViewImage: (messageId: string) => void;
   onTypingChange: (active: boolean) => void;
   onDeleteMessage: (messageId: string, forEveryone: boolean) => void;
   onClearMessages: (forBoth: boolean) => void;
@@ -74,6 +80,7 @@ interface ChatRoomViewProps {
 export function ChatRoomView({
   thread,
   myLanguage,
+  viewerLabel,
   connectionState,
   isTyping,
   errorHint,
@@ -90,6 +97,7 @@ export function ChatRoomView({
   onSendMessage,
   onSendImages,
   onSaveImage,
+  onViewImage,
   onTypingChange,
   onDeleteMessage,
   onClearMessages,
@@ -108,6 +116,8 @@ export function ChatRoomView({
   const [slowConnect, setSlowConnect] = useState(false);
   const [swipeOffsetX, setSwipeOffsetX] = useState(0);
   const [viewportBox, setViewportBox] = useState<{ height: number; top: number } | null>(null);
+  const [nowTs, setNowTs] = useState(() => Date.now());
+  const [privacyShielded, setPrivacyShielded] = useState(false);
 
   // Hold-to-speak live voice box state (placed above input box, never opens keyboard)
   const [voicePhase, setVoicePhase] = useState<'idle' | 'listening' | 'cancelling' | 'finishing'>('idle');
@@ -174,6 +184,19 @@ export function ChatRoomView({
     [imageMessages, lightboxId]
   );
   const lightboxMsg = lightboxIndex >= 0 ? imageMessages[lightboxIndex] : null;
+  const hasTimedImages = useMemo(
+    () => thread.messages.some((m) => typeof m.expiresAt === 'number'),
+    [thread.messages]
+  );
+
+  const openImageLightbox = useCallback(
+    (messageId: string) => {
+      onViewImage(messageId);
+      setPrivacyShielded(false);
+      setLightboxId(messageId);
+    },
+    [onViewImage]
+  );
 
   const scrollMessagesToBottom = useCallback((smooth = true) => {
     const el = mainRef.current;
@@ -225,6 +248,49 @@ export function ChatRoomView({
     };
   }, [menuOpen]);
 
+  // Tick live 1-second clock only while timed photos are counting down
+  useEffect(() => {
+    if (!hasTimedImages) return;
+    setNowTs(Date.now());
+    const id = window.setInterval(() => setNowTs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasTimedImages]);
+
+  // Screenshot & capture shield while viewing a protected peer photo in the lightbox
+  const isProtectedLightbox = Boolean(
+    lightboxMsg && lightboxMsg.sender === 'peer' && lightboxMsg.protectScreenshot !== false
+  );
+  useEffect(() => {
+    if (!isProtectedLightbox) {
+      setPrivacyShielded(false);
+      return;
+    }
+    const triggerShield = () => setPrivacyShielded(true);
+    const onVisibility = () => {
+      if (document.hidden) triggerShield();
+    };
+    const onCaptureKey = (e: globalThis.KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      if (
+        e.key === 'PrintScreen' ||
+        e.key === 'F12' ||
+        ((e.ctrlKey || e.metaKey) && ['s', 'p', 'u'].includes(key)) ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && ['3', '4', '5', 's', 'i', 'j', 'c'].includes(key))
+      ) {
+        e.preventDefault();
+        triggerShield();
+      }
+    };
+    window.addEventListener('blur', triggerShield);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('keydown', onCaptureKey);
+    return () => {
+      window.removeEventListener('blur', triggerShield);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('keydown', onCaptureKey);
+    };
+  }, [isProtectedLightbox]);
+
   // Keyboard navigation in fullscreen lightbox
   useEffect(() => {
     if (!lightboxMsg) return;
@@ -232,14 +298,14 @@ export function ChatRoomView({
       if (e.key === 'Escape') {
         setLightboxId(null);
       } else if (e.key === 'ArrowLeft' && lightboxIndex > 0) {
-        setLightboxId(imageMessages[lightboxIndex - 1].id);
+        openImageLightbox(imageMessages[lightboxIndex - 1].id);
       } else if (e.key === 'ArrowRight' && lightboxIndex < imageMessages.length - 1) {
-        setLightboxId(imageMessages[lightboxIndex + 1].id);
+        openImageLightbox(imageMessages[lightboxIndex + 1].id);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [lightboxMsg, lightboxIndex, imageMessages]);
+  }, [lightboxMsg, lightboxIndex, imageMessages, openImageLightbox]);
 
   // Track visualViewport so chat header + input composer remain pinned above the keyboard
   useEffect(() => {
@@ -1089,6 +1155,22 @@ export function ChatRoomView({
                         ? `${msg.imageWidth} / ${msg.imageHeight}`
                         : '4 / 3';
                     const isSaving = savingId === msg.id;
+                    const isPeerHidden = !mine && !msg.viewedAt;
+                    const canSavePhoto = mine || msg.allowDownload !== false;
+                    const isProtectedPhoto = !mine && (msg.protectScreenshot !== false || !canSavePhoto);
+                    const remainingMs =
+                      typeof msg.expiresAt === 'number' ? Math.max(0, msg.expiresAt - nowTs) : null;
+                    const senderPolicyNote =
+                      mine && (msg.allowDownload === false || (msg.viewDurationSec ?? 0) > 0)
+                        ? [
+                            (msg.viewDurationSec ?? 0) > 0
+                              ? formatDurationLabel(msg.viewDurationSec!)
+                              : '',
+                            msg.allowDownload === false ? 'No save' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : null;
 
                     return (
                       <div
@@ -1108,7 +1190,10 @@ export function ChatRoomView({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setLightboxId(msg.id);
+                              openImageLightbox(msg.id);
+                            }}
+                            onContextMenu={(e) => {
+                              if (isProtectedPhoto || isPeerHidden) e.preventDefault();
                             }}
                             style={{ aspectRatio, backgroundColor: 'var(--app-surface-2)' }}
                             className="relative block max-h-[290px] w-full overflow-hidden text-left focus-visible:outline-none"
@@ -1116,15 +1201,63 @@ export function ChatRoomView({
                             {imgSrc ? (
                               <img
                                 src={imgSrc}
-                                alt={msg.imageName || 'Shared photo'}
+                                alt={isPeerHidden ? 'Hidden photo — tap to view' : msg.imageName || 'Shared photo'}
                                 loading="lazy"
-                                className={`h-full w-full object-cover transition-opacity ${
-                                  msg.transferring ? 'opacity-80' : 'opacity-100'
+                                draggable={!isProtectedPhoto && !isPeerHidden}
+                                onContextMenu={(e) => {
+                                  if (isProtectedPhoto || isPeerHidden) e.preventDefault();
+                                }}
+                                className={`h-full w-full object-cover transition-all duration-200 ${
+                                  isPeerHidden
+                                    ? 'protected-media pointer-events-none scale-110 blur-2xl brightness-75'
+                                    : isProtectedPhoto
+                                      ? 'protected-media pointer-events-none'
+                                      : msg.transferring
+                                        ? 'opacity-80'
+                                        : 'opacity-100'
                                 }`}
                               />
                             ) : (
                               <div className="flex h-36 w-full items-center justify-center text-xs text-zinc-500">
                                 Photo unavailable
+                              </div>
+                            )}
+
+                            {(isProtectedPhoto || isPeerHidden) && (
+                              <div
+                                aria-hidden="true"
+                                onContextMenu={(e) => e.preventDefault()}
+                                className="protected-media absolute inset-0"
+                              />
+                            )}
+
+                            {isPeerHidden && !msg.transferring && !msg.transferFailed && (
+                              <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/35 px-4 text-center text-white backdrop-blur-[2px]">
+                                <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-black/55 shadow-lg">
+                                  <Eye className="h-5 w-5" aria-hidden="true" />
+                                </span>
+                                <span className="mt-2 text-xs font-semibold tracking-wide">
+                                  Tap to view
+                                </span>
+                                {((msg.viewDurationSec ?? 0) > 0 || !canSavePhoto) && (
+                                  <span className="mt-0.5 text-[11px] text-zinc-200/90">
+                                    {[
+                                      (msg.viewDurationSec ?? 0) > 0
+                                        ? `Deletes in ${formatDurationLabel(msg.viewDurationSec!)}`
+                                        : '',
+                                      !canSavePhoto ? 'View only' : '',
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            {!isPeerHidden && remainingMs !== null && (
+                              <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-[11px] font-semibold tabular-nums text-amber-200 backdrop-blur-sm">
+                                <Clock className="h-3 w-3" aria-hidden="true" />
+                                <span>{formatCountdownRemaining(remainingMs)}</span>
                               </div>
                             )}
 
@@ -1144,7 +1277,7 @@ export function ChatRoomView({
 
                           <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] tabular-nums text-[var(--app-text-muted)]">
                             <div className="flex items-center gap-1">
-                              {!mine && !msg.transferring && !msg.transferFailed && (
+                              {!mine && !msg.transferring && !msg.transferFailed && canSavePhoto && (
                                 <button
                                   type="button"
                                   disabled={isSaving}
@@ -1167,6 +1300,19 @@ export function ChatRoomView({
                                   )}
                                   <span>{msg.savedToDevice ? 'Saved' : 'Save'}</span>
                                 </button>
+                              )}
+
+                              {!mine && !canSavePhoto && (
+                                <span className="inline-flex items-center gap-1 px-1 text-[11px] font-medium text-[var(--app-text-muted)]">
+                                  <Lock className="h-3 w-3" aria-hidden="true" />
+                                  <span>View only</span>
+                                </span>
+                              )}
+
+                              {senderPolicyNote && (
+                                <span className="inline-flex items-center gap-1 px-1 text-[10px] font-medium text-[var(--app-text-muted)]">
+                                  {senderPolicyNote}
+                                </span>
                               )}
 
                               <button
@@ -1305,21 +1451,23 @@ export function ChatRoomView({
           <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               {selectedMsg.kind === 'image' ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void handleTriggerSaveImage(selectedMsg.id);
-                    setSelectedMsgId(null);
-                  }}
-                  style={{
-                    backgroundColor: 'var(--app-bubble-me)',
-                    borderColor: 'var(--app-bubble-me-border)',
-                  }}
-                  className="flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium hover:opacity-90 whitespace-nowrap"
-                >
-                  <Download className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" aria-hidden="true" />
-                  Save to gallery
-                </button>
+                (selectedMsg.sender === 'me' || selectedMsg.allowDownload !== false) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleTriggerSaveImage(selectedMsg.id);
+                      setSelectedMsgId(null);
+                    }}
+                    style={{
+                      backgroundColor: 'var(--app-bubble-me)',
+                      borderColor: 'var(--app-bubble-me-border)',
+                    }}
+                    className="flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium hover:opacity-90 whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" aria-hidden="true" />
+                    Save to gallery
+                  </button>
+                )
               ) : (
                 <>
                   {selectedHasDiff && (
@@ -1640,104 +1788,196 @@ export function ChatRoomView({
       </footer>
 
       {/* Fullscreen Photo Lightbox */}
-      {lightboxMsg && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-[80] flex flex-col bg-[#050507]/95 text-zinc-100 backdrop-blur-md"
-          onClick={() => setLightboxId(null)}
-        >
+      {lightboxMsg && (() => {
+        const lightboxCanSave = lightboxMsg.sender === 'me' || lightboxMsg.allowDownload !== false;
+        const lightboxProtected =
+          lightboxMsg.sender === 'peer' &&
+          (lightboxMsg.protectScreenshot !== false || !lightboxCanSave);
+        const lightboxRemainingMs =
+          typeof lightboxMsg.expiresAt === 'number'
+            ? Math.max(0, lightboxMsg.expiresAt - nowTs)
+            : null;
+        const watermarkText = viewerLabel ? `@${viewerLabel}` : 'View only';
+
+        return (
           <div
-            className="pt-safe flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/10 px-4 sm:px-6"
-            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            onContextMenu={(e) => {
+              if (lightboxProtected) e.preventDefault();
+            }}
+            className={`fixed inset-0 z-[80] flex flex-col bg-[#050507]/95 text-zinc-100 backdrop-blur-md ${
+              lightboxProtected ? 'protected-media protected-media-print-hide' : ''
+            }`}
+            onClick={() => setLightboxId(null)}
           >
-            <div className="flex min-w-0 items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setLightboxId(null)}
-                aria-label="Close photo"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-zinc-300 hover:bg-white/10 hover:text-white"
-              >
-                <X className="h-5 w-5" aria-hidden="true" />
-              </button>
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-zinc-100">
-                  {lightboxMsg.sender === 'me' ? 'You' : thread.peerName}
-                </p>
-                <p className="text-xs text-zinc-400">{formatMessageTime(lightboxMsg.ts)}</p>
+            <div
+              className="pt-safe flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/10 px-4 sm:px-6"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setLightboxId(null)}
+                  aria-label="Close photo"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-zinc-300 hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-5 w-5" aria-hidden="true" />
+                </button>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-zinc-100">
+                    {lightboxMsg.sender === 'me' ? 'You' : thread.peerName}
+                  </p>
+                  <p className="flex items-center gap-1.5 text-xs tabular-nums text-zinc-400">
+                    <span>{formatMessageTime(lightboxMsg.ts)}</span>
+                    {lightboxRemainingMs !== null && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-medium text-amber-300">
+                          Deletes in {formatCountdownRemaining(lightboxRemainingMs)}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {lightboxCanSave ? (
+                  <button
+                    type="button"
+                    disabled={savingId === lightboxMsg.id}
+                    onClick={() => void handleTriggerSaveImage(lightboxMsg.id)}
+                    className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-violet-400/25 bg-[#1F182B] px-3.5 text-xs font-medium text-violet-100 hover:bg-[#271F36] whitespace-nowrap"
+                  >
+                    {savingId === lightboxMsg.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : lightboxMsg.savedToDevice ? (
+                      <Check className="h-3.5 w-3.5 text-teal-300/85" aria-hidden="true" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
+                    )}
+                    <span>{lightboxMsg.savedToDevice ? 'Save again' : 'Save to gallery'}</span>
+                  </button>
+                ) : (
+                  <span className="flex items-center gap-1.5 px-2 text-xs font-medium text-zinc-400">
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>View only</span>
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idToDel = lightboxMsg.id;
+                    setLightboxId(null);
+                    onDeleteMessage(idToDel, false);
+                  }}
+                  aria-label="Delete photo"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl text-rose-300/90 hover:bg-rose-500/15"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                </button>
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                disabled={savingId === lightboxMsg.id}
-                onClick={() => void handleTriggerSaveImage(lightboxMsg.id)}
-                className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-violet-400/25 bg-[#1F182B] px-3.5 text-xs font-medium text-violet-100 hover:bg-[#271F36] whitespace-nowrap"
-              >
-                {savingId === lightboxMsg.id ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : lightboxMsg.savedToDevice ? (
-                  <Check className="h-3.5 w-3.5 text-teal-300/85" aria-hidden="true" />
-                ) : (
-                  <Download className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
-                )}
-                <span>{lightboxMsg.savedToDevice ? 'Save again' : 'Save to gallery'}</span>
-              </button>
+            <div className="relative flex flex-1 items-center justify-center p-4">
+              {lightboxIndex > 0 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openImageLightbox(imageMessages[lightboxIndex - 1].id);
+                  }}
+                  aria-label="Previous photo"
+                  className="absolute left-3 z-20 flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white hover:bg-black/80"
+                >
+                  <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  const idToDel = lightboxMsg.id;
-                  setLightboxId(null);
-                  onDeleteMessage(idToDel, false);
+              <div
+                className="relative flex max-h-[82vh] max-w-full items-center justify-center overflow-hidden rounded-xl"
+                onClick={(e) => e.stopPropagation()}
+                onContextMenu={(e) => {
+                  if (lightboxProtected) e.preventDefault();
                 }}
-                aria-label="Delete photo"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-rose-300/90 hover:bg-rose-500/15"
               >
-                <Trash2 className="h-4 w-4" aria-hidden="true" />
-              </button>
+                <img
+                  src={lightboxMsg.imageUrl || lightboxMsg.imageThumb}
+                  alt={lightboxMsg.imageName || 'Shared photo'}
+                  draggable={!lightboxProtected}
+                  onContextMenu={(e) => {
+                    if (lightboxProtected) e.preventDefault();
+                  }}
+                  className={`max-h-[82vh] max-w-full rounded-xl object-contain transition-all duration-150 ${
+                    lightboxProtected ? 'protected-media pointer-events-none select-none' : ''
+                  } ${privacyShielded ? 'blur-2xl brightness-0' : ''}`}
+                />
+
+                {lightboxProtected && (
+                  <>
+                    {/* Transparent shield blocks long-press download, drag-out, and right-click Save As */}
+                    <div
+                      aria-hidden="true"
+                      onContextMenu={(e) => e.preventDefault()}
+                      className="protected-media absolute inset-0 z-10"
+                    />
+                    {lightboxMsg.protectScreenshot !== false && !privacyShielded && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 z-10 flex flex-wrap items-center justify-center gap-12 overflow-hidden opacity-[0.14]"
+                      >
+                        {Array.from({ length: 6 }).map((_, idx) => (
+                          <span
+                            key={idx}
+                            className="-rotate-24 text-xs font-semibold tracking-wider text-white select-none"
+                          >
+                            {watermarkText}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {privacyShielded && (
+                  <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#07070b]/95 px-6 text-center">
+                    <ShieldAlert className="h-9 w-9 text-rose-400" aria-hidden="true" />
+                    <p className="mt-3 text-sm font-semibold text-white">
+                      Screen capture blocked
+                    </p>
+                    <p className="mt-1 max-w-xs text-xs text-zinc-400">
+                      Photo hidden while switching apps or pressing capture keys.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setPrivacyShielded(false)}
+                      className="mt-4 min-h-[40px] rounded-xl bg-violet-600 px-4 text-xs font-medium text-white hover:bg-violet-500"
+                    >
+                      Tap to resume viewing
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {lightboxIndex < imageMessages.length - 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openImageLightbox(imageMessages[lightboxIndex + 1].id);
+                  }}
+                  aria-label="Next photo"
+                  className="absolute right-3 z-20 flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white hover:bg-black/80"
+                >
+                  <ChevronRight className="h-5 w-5" aria-hidden="true" />
+                </button>
+              )}
             </div>
           </div>
-
-          <div className="relative flex flex-1 items-center justify-center p-4">
-            {lightboxIndex > 0 && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setLightboxId(imageMessages[lightboxIndex - 1].id);
-                }}
-                aria-label="Previous photo"
-                className="absolute left-3 z-10 flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white hover:bg-black/80"
-              >
-                <ChevronLeft className="h-5 w-5" aria-hidden="true" />
-              </button>
-            )}
-
-            <img
-              src={lightboxMsg.imageUrl || lightboxMsg.imageThumb}
-              alt={lightboxMsg.imageName || 'Shared photo'}
-              onClick={(e) => e.stopPropagation()}
-              className="max-h-[82vh] max-w-full rounded-xl object-contain"
-            />
-
-            {lightboxIndex < imageMessages.length - 1 && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setLightboxId(imageMessages[lightboxIndex + 1].id);
-                }}
-                aria-label="Next photo"
-                className="absolute right-3 z-10 flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white hover:bg-black/80"
-              >
-                <ChevronRight className="h-5 w-5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Language Switcher Modal */}
       {showLangModal && (
