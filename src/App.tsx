@@ -109,9 +109,14 @@ export default function App() {
     () => Boolean(initialTarget) && !detectStandaloneMode()
   );
   const [guestErased, setGuestErased] = useState(false);
-  const [activePeerId, setActivePeerId] = useState<string | null>(
-    () => initialTarget?.peerId ?? null
-  );
+  const [activePeerId, setActivePeerId] = useState<string | null>(() => {
+    if (initialTarget?.peerId) return initialTarget.peerId;
+    if (typeof window !== 'undefined') {
+      const openChatParam = new URLSearchParams(window.location.search).get('openChat');
+      if (openChatParam) return openChatParam.trim().toLowerCase();
+    }
+    return null;
+  });
   const [activeTab, setActiveTab] = useState<AppTab>('chats');
   const [splitVoiceOpen, setSplitVoiceOpen] = useState(false);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
@@ -313,6 +318,47 @@ export default function App() {
       clearUrlTarget();
     }
   }, [initialTarget, ownPeerId, connectToPeer, ensureDiscoveredUser]);
+
+  // Handle tapping a system notification (service worker postMessage, fallback Notification onclick, or ?openChat= URL)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('openChat') && !initialTarget) {
+      window.history.replaceState({}, '', window.location.origin + '/');
+    }
+
+    const openPeerFromNotif = (peerId: string) => {
+      if (!peerId || guestLocked) return;
+      setShowProfileModal(false);
+      setShowSettingsModal(false);
+      setSplitVoiceOpen(false);
+      setIncomingNotice(null);
+      setActivePeerId(peerId);
+      const existing = threads[peerId];
+      connectToPeer(peerId, existing?.peerName, existing?.peerUsername);
+    };
+
+    const onWindowOpenChat = (e: Event) => {
+      const detail = (e as CustomEvent<{ peerId?: string }>).detail;
+      if (detail?.peerId) openPeerFromNotif(detail.peerId);
+    };
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'OPEN_CHAT' && typeof event.data.peerId === 'string') {
+        openPeerFromNotif(event.data.peerId);
+      }
+    };
+
+    window.addEventListener('blinkqr:open-chat', onWindowOpenChat);
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+    return () => {
+      window.removeEventListener('blinkqr:open-chat', onWindowOpenChat);
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+    };
+  }, [connectToPeer, guestLocked, initialTarget, threads]);
 
   const sortedThreads = useMemo(
     () => Object.values(threads).sort((a, b) => b.updatedAt - a.updatedAt),

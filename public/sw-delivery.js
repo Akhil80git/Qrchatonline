@@ -45,22 +45,27 @@ async function processPendingDeliveries() {
   if (!db) return;
 
   try {
-    const candidateUsernames = await new Promise((resolve) => {
+    const { candidateUsernames, notificationsEnabled } = await new Promise((resolve) => {
       try {
         const tx = db.transaction([DEVICE_STATE_STORE, 'directory'], 'readonly');
         const stateStore = tx.objectStore(DEVICE_STATE_STORE);
         const dirStore = tx.objectStore('directory');
         const activeReq = stateStore.get('activeUsername');
         const ownerReq = stateStore.get('lastOwnerUsername');
+        const notifReq = stateStore.get('notificationsEnabled');
         const allDirReq = dirStore.getAll();
         let activeVal = null;
         let ownerVal = null;
+        let notifVal = undefined;
         let dirRows = [];
         activeReq.onsuccess = () => {
           activeVal = activeReq.result && activeReq.result.value ? activeReq.result.value : null;
         };
         ownerReq.onsuccess = () => {
           ownerVal = ownerReq.result && ownerReq.result.value ? ownerReq.result.value : null;
+        };
+        notifReq.onsuccess = () => {
+          notifVal = notifReq.result ? notifReq.result.value : undefined;
         };
         allDirReq.onsuccess = () => {
           dirRows = allDirReq.result || [];
@@ -69,19 +74,20 @@ async function processPendingDeliveries() {
           const validDirSet = new Set(
             dirRows.filter((u) => u && u.username).map((u) => u.username)
           );
+          const enabled = notifVal !== false;
           const primary = activeVal || ownerVal;
           if (primary && (validDirSet.size === 0 || validDirSet.has(primary))) {
-            resolve([primary]);
+            resolve({ candidateUsernames: [primary], notificationsEnabled: enabled });
             return;
           }
           const localOwners = dirRows
             .filter((u) => u && u.username && u.source !== 'remote')
             .map((u) => u.username);
-          resolve(localOwners);
+          resolve({ candidateUsernames: localOwners, notificationsEnabled: enabled });
         };
-        tx.onerror = () => resolve([]);
+        tx.onerror = () => resolve({ candidateUsernames: [], notificationsEnabled: true });
       } catch {
-        resolve([]);
+        resolve({ candidateUsernames: [], notificationsEnabled: true });
       }
     });
 
@@ -130,6 +136,7 @@ async function processPendingDeliveries() {
       }
 
       if (
+        notificationsEnabled &&
         !hasFocusedClient &&
         self.registration &&
         typeof self.registration.showNotification === 'function' &&
@@ -149,8 +156,13 @@ async function processPendingDeliveries() {
           body,
           icon: '/pwa-192x192.png',
           badge: '/pwa-192x192.png',
-          tag: `blinkqr-${targetUsername}`,
-          data: { url: '/' },
+          tag: `blinkqr-chat-${latest.fromPeerId || targetUsername}`,
+          renotify: true,
+          vibrate: [160, 70, 160],
+          data: {
+            url: latest.fromPeerId ? `/?openChat=${encodeURIComponent(latest.fromPeerId)}` : '/',
+            peerId: latest.fromPeerId || null,
+          },
         });
       }
     }
@@ -179,15 +191,27 @@ self.addEventListener('message', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const data = event.notification.data || {};
+  const peerId = typeof data.peerId === 'string' && data.peerId ? data.peerId : null;
+  const targetUrl =
+    typeof data.url === 'string' && data.url
+      ? data.url
+      : peerId
+        ? `/?openChat=${encodeURIComponent(peerId)}`
+        : '/';
+
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if ('focus' in client) {
+          if (peerId) {
+            client.postMessage({ type: 'OPEN_CHAT', peerId });
+          }
           return client.focus();
         }
       }
       if (self.clients.openWindow) {
-        return self.clients.openWindow('/');
+        return self.clients.openWindow(targetUrl);
       }
       return undefined;
     })

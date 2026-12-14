@@ -67,6 +67,7 @@ import {
   peerIdToUsername,
   postSyncBusEvent,
 } from '../utils/userDirectory';
+import { showChatSystemNotification } from '../utils/notifications';
 
 interface UsePeerChatOptions {
   isInstalled: boolean;
@@ -218,6 +219,7 @@ export function usePeerChat({
   const onIncomingNoticeRef = useRef(onIncomingNotice);
   const onMergeUsersRef = useRef(onMergeUsers);
   const getDirectorySnapshotRef = useRef(getDirectorySnapshot);
+  const notifiedIdsRef = useRef<Set<string>>(new Set());
 
   activePeerRef.current = activePeerId;
   activeOwnerKeyRef.current = activeOwnerKey;
@@ -317,8 +319,43 @@ export function usePeerChat({
     []
   );
 
+  const notifySystemForIncoming = useCallback(
+    (
+      peerId: string,
+      msgId: string,
+      senderName: string,
+      kind: 'text' | 'image',
+      bodyText: string
+    ) => {
+      if (!msgId || notifiedIdsRef.current.has(msgId)) return;
+      const isLookingAtThisChat =
+        typeof document !== 'undefined' &&
+        !document.hidden &&
+        document.hasFocus() &&
+        activePeerRef.current === peerId;
+      if (isLookingAtThisChat) return;
+
+      if (notifiedIdsRef.current.size >= 300) {
+        notifiedIdsRef.current.clear();
+      }
+      notifiedIdsRef.current.add(msgId);
+      void showChatSystemNotification({
+        peerId,
+        senderName,
+        kind,
+        body: bodyText,
+      });
+    },
+    []
+  );
+
   const runMessageTranslation = useCallback(
-    async (peerId: string, messageId: string, rawText: string, targetLang: string) => {
+    async (
+      peerId: string,
+      messageId: string,
+      rawText: string,
+      targetLang: string
+    ): Promise<string> => {
       setThreads((prev) => {
         const existing = prev[peerId];
         if (!existing) return prev;
@@ -337,7 +374,7 @@ export function usePeerChat({
 
       const result = await translateText(rawText, targetLang);
       // Drop stale results if the user switched language while this request was in flight.
-      if (preferredLangRef.current !== targetLang) return;
+      if (preferredLangRef.current !== targetLang) return rawText;
 
       setThreads((prev) => {
         const existing = prev[peerId];
@@ -358,6 +395,7 @@ export function usePeerChat({
         if (!changed) return prev;
         return { ...prev, [peerId]: { ...existing, messages: nextMsgs } };
       });
+      return result.failed ? rawText : result.text;
     },
     []
   );
@@ -423,7 +461,7 @@ export function usePeerChat({
       const startedOwnerKey = activeOwnerKeyRef.current;
       const targetLang = preferredLangRef.current;
       const ackedBySender = new Map<string, string[]>();
-      const toTranslate: Array<{ peerId: string; id: string; text: string }> = [];
+      const toTranslate: Array<{ peerId: string; id: string; text: string; senderName: string }> = [];
       const notices: Array<{ peerId: string; peerName: string }> = [];
 
       for (const item of items) {
@@ -454,6 +492,9 @@ export function usePeerChat({
         const senderPeerId = item.fromPeerId;
         const senderLabel = item.fromDisplayName || `@${item.fromUsername}`;
         const isCurrent = activePeerRef.current === senderPeerId;
+        const wasAlreadyPresent = Boolean(
+          threadsRef.current[senderPeerId]?.messages.some((m) => m.id === item.id)
+        );
         let insertedNew = false;
 
         setThreads((prev) => {
@@ -542,10 +583,28 @@ export function usePeerChat({
           };
         });
 
-        if (insertedNew && item.kind === 'text' && targetLang) {
-          toTranslate.push({ peerId: senderPeerId, id: item.id, text: item.text });
+        if (!wasAlreadyPresent) {
+          if (item.kind === 'image') {
+            notifySystemForIncoming(senderPeerId, item.id, senderLabel, 'image', 'Sent you a photo');
+          } else if (targetLang) {
+            toTranslate.push({
+              peerId: senderPeerId,
+              id: item.id,
+              text: item.text,
+              senderName: senderLabel,
+            });
+          } else {
+            notifySystemForIncoming(senderPeerId, item.id, senderLabel, 'text', item.text);
+          }
+        } else if (insertedNew && item.kind === 'text' && targetLang) {
+          toTranslate.push({
+            peerId: senderPeerId,
+            id: item.id,
+            text: item.text,
+            senderName: senderLabel,
+          });
         }
-        if (insertedNew && !isCurrent) {
+        if ((insertedNew || !wasAlreadyPresent) && !isCurrent) {
           notices.push({ peerId: senderPeerId, peerName: senderLabel });
         }
 
@@ -556,7 +615,13 @@ export function usePeerChat({
 
       for (const t of toTranslate) {
         if (preferredLangRef.current) {
-          void runMessageTranslation(t.peerId, t.id, t.text, preferredLangRef.current);
+          const transPromise = runMessageTranslation(t.peerId, t.id, t.text, preferredLangRef.current);
+          void Promise.race([
+            transPromise,
+            new Promise<string>((r) => window.setTimeout(() => r(t.text), 1400)),
+          ]).then((preview) => {
+            notifySystemForIncoming(t.peerId, t.id, t.senderName, 'text', preview);
+          });
         }
       }
 
@@ -574,7 +639,7 @@ export function usePeerChat({
         });
       });
     },
-    [runMessageTranslation, setThreads]
+    [notifySystemForIncoming, runMessageTranslation, setThreads]
   );
 
   // Deliver queued offline messages & images from local recipient mailbox when online
@@ -923,6 +988,9 @@ export function usePeerChat({
           const rawIncoming = packet.text;
 
           setTypingIndicator(peerId, false);
+          const alreadyExisted = Boolean(
+            threadsRef.current[peerId]?.messages.some((m) => m.id === packet.id)
+          );
           let inserted = false;
           setThreads((prev) => {
             const existing = prev[peerId] ?? {
@@ -960,8 +1028,18 @@ export function usePeerChat({
             };
           });
 
-          if (targetLang && (inserted || !threadsRef.current[peerId]?.messages.some((m) => m.id === packet.id))) {
-            void runMessageTranslation(peerId, packet.id, rawIncoming, targetLang);
+          const senderLabel =
+            cleanName || threadsRef.current[peerId]?.peerName || defaultPeerLabel(peerId);
+          if (targetLang && (inserted || !alreadyExisted)) {
+            const transPromise = runMessageTranslation(peerId, packet.id, rawIncoming, targetLang);
+            void Promise.race([
+              transPromise,
+              new Promise<string>((r) => window.setTimeout(() => r(rawIncoming), 1400)),
+            ]).then((preview) => {
+              notifySystemForIncoming(peerId, packet.id, senderLabel, 'text', preview);
+            });
+          } else if (!alreadyExisted) {
+            notifySystemForIncoming(peerId, packet.id, senderLabel, 'text', rawIncoming);
           }
 
           if (conn.open) {
@@ -970,7 +1048,7 @@ export function usePeerChat({
           }
 
           if (!isCurrent) {
-            onIncomingNoticeRef.current(peerId, cleanName || defaultPeerLabel(peerId));
+            onIncomingNoticeRef.current(peerId, senderLabel);
           }
           break;
         }
@@ -1124,6 +1202,12 @@ export function usePeerChat({
               const ack: WirePacket = { type: 'ack', id: buf.meta.id };
               conn.send(ack);
             }
+
+            const imgSenderName =
+              buf.meta.name?.trim() ||
+              threadsRef.current[peerId]?.peerName ||
+              defaultPeerLabel(peerId);
+            notifySystemForIncoming(peerId, buf.meta.id, imgSenderName, 'image', 'Sent you a photo');
           } catch {
             setThreads((prev) => {
               const existing = prev[peerId];

@@ -25,6 +25,12 @@ import type {
   UserProfile,
 } from '../types';
 import { getAvatarGradient, getInitials } from '../utils/chatStorage';
+import {
+  getNotificationPermission,
+  loadNotificationEnabled,
+  toggleSystemNotifications,
+  type NotifPermissionState,
+} from '../utils/notifications';
 import { BG_PRESETS, FONT_PRESETS } from '../utils/themeSettings';
 import { normalizeUsername } from '../utils/userDirectory';
 
@@ -74,8 +80,11 @@ export function ProfileModal({
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(
-    () => (typeof Notification !== 'undefined' ? Notification.permission : 'unsupported')
+  const [notifPermission, setNotifPermission] = useState<NotifPermissionState>(() =>
+    getNotificationPermission()
+  );
+  const [notifEnabled, setNotifEnabled] = useState<boolean>(() =>
+    loadNotificationEnabled() && getNotificationPermission() === 'granted'
   );
 
   useEffect(() => {
@@ -158,13 +167,10 @@ export function ProfileModal({
   };
 
   const handleRequestNotifications = async () => {
-    if (typeof Notification === 'undefined') return;
-    try {
-      const perm = await Notification.requestPermission();
-      setNotifPermission(perm);
-    } catch {
-      // Ignore browser permission prompt failure
-    }
+    const next = !(notifEnabled && notifPermission === 'granted');
+    const res = await toggleSystemNotifications(next);
+    setNotifPermission(res.permission);
+    setNotifEnabled(res.enabled);
   };
 
   const activeFont =
@@ -575,17 +581,21 @@ export function ProfileModal({
                 className="flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5"
               >
                 <div className="min-w-0">
-                  <p className="text-xs font-medium">Background delivery alerts</p>
+                  <p className="text-xs font-medium">Notification tray alerts</p>
                   <p className="text-[11px] text-[var(--app-text-muted)]">
-                    {notifPermission === 'granted'
-                      ? 'Active — alerts arrive when data turns on'
-                      : 'Get notified for offline messages & photos'}
+                    {notifEnabled && notifPermission === 'granted'
+                      ? 'Active — chat & photo alerts appear in notification bar'
+                      : 'Get notified in your phone bar for chats & photos'}
                   </p>
                 </div>
-                {notifPermission === 'granted' ? (
-                  <span className="shrink-0 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
+                {notifEnabled && notifPermission === 'granted' ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleRequestNotifications()}
+                    className="shrink-0 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-600 hover:bg-emerald-500/25 dark:text-emerald-300"
+                  >
                     On
-                  </span>
+                  </button>
                 ) : (
                   <button
                     type="button"

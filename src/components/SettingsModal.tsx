@@ -1,7 +1,13 @@
-import { Clock, Download, EyeOff, ShieldAlert, X } from 'lucide-react';
+import { Bell, Clock, Download, EyeOff, ShieldAlert, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { ImagePrivacySettings } from '../types';
 import { formatDurationLabel } from '../utils/mediaPrivacy';
+import {
+  getNotificationPermission,
+  loadNotificationEnabled,
+  toggleSystemNotifications,
+  type NotifPermissionState,
+} from '../utils/notifications';
 
 interface SettingsModalProps {
   settings: ImagePrivacySettings;
@@ -32,12 +38,32 @@ export function SettingsModal({ settings, onChange, onClose }: SettingsModalProp
   const initial = decomposeDuration(settings.viewDurationSec);
   const [customValue, setCustomValue] = useState(initial.value);
   const [customUnit, setCustomUnit] = useState<TimeUnit>(initial.unit);
+  const [notifPerm, setNotifPerm] = useState<NotifPermissionState>(() =>
+    getNotificationPermission()
+  );
+  const [notifEnabled, setNotifEnabled] = useState<boolean>(() =>
+    loadNotificationEnabled() && getNotificationPermission() === 'granted'
+  );
+  const [notifBusy, setNotifBusy] = useState(false);
 
   useEffect(() => {
     const next = decomposeDuration(settings.viewDurationSec);
     setCustomValue(next.value);
     setCustomUnit(next.unit);
   }, [settings.viewDurationSec]);
+
+  const handleToggleNotifications = async () => {
+    if (notifBusy) return;
+    setNotifBusy(true);
+    try {
+      const nextEnable = !(notifEnabled && notifPerm === 'granted');
+      const res = await toggleSystemNotifications(nextEnable);
+      setNotifPerm(res.permission);
+      setNotifEnabled(res.enabled);
+    } finally {
+      setNotifBusy(false);
+    }
+  };
 
   const applyCustomTimer = (rawVal: string, unit: TimeUnit) => {
     const cleaned = rawVal.replace(/[^0-9]/g, '');
@@ -77,10 +103,10 @@ export function SettingsModal({ settings, onChange, onClose }: SettingsModalProp
         >
           <div className="min-w-0">
             <h2 id="settings-modal-title" className="font-display truncate text-lg font-semibold">
-              Photo Privacy Settings
+              Settings
             </h2>
             <p className="truncate text-xs text-[var(--app-text-muted)]">
-              Controls every photo you send to others
+              Notifications &amp; sent photo privacy
             </p>
           </div>
 
@@ -100,6 +126,55 @@ export function SettingsModal({ settings, onChange, onClose }: SettingsModalProp
 
         {/* Scrollable Body */}
         <div className="flex-1 space-y-5 overflow-y-auto overscroll-contain p-6">
+          {/* 0. System / Notification Tray Alerts Toggle */}
+          {notifPerm !== 'unsupported' && (
+            <div
+              style={{
+                backgroundColor: 'var(--app-surface-2)',
+                borderColor: 'var(--app-border)',
+              }}
+              className="rounded-2xl border p-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-3">
+                  <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+                    <Bell className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold">Notification tray alerts</p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-[var(--app-text-muted)]">
+                      {notifPerm === 'denied'
+                        ? 'Blocked in browser settings — allow notifications for this site to receive alerts.'
+                        : notifEnabled
+                          ? 'On — new chats & photos pop up in your phone notification bar even while using other apps.'
+                          : 'Turn on to get real notification bar alerts whenever anyone sends you a chat or photo.'}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  disabled={notifBusy}
+                  aria-checked={notifEnabled && notifPerm === 'granted'}
+                  aria-label="Enable notification tray alerts"
+                  onClick={() => void handleToggleNotifications()}
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-60 ${
+                    notifEnabled && notifPerm === 'granted'
+                      ? 'bg-emerald-500'
+                      : 'bg-zinc-400/50 dark:bg-zinc-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                      notifEnabled && notifPerm === 'granted' ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 1. Allow Gallery Save / Download Toggle */}
           <div
             style={{
