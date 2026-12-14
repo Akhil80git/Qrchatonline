@@ -185,7 +185,7 @@ export function ChatRoomView({
   );
   const lightboxMsg = lightboxIndex >= 0 ? imageMessages[lightboxIndex] : null;
   const hasTimedImages = useMemo(
-    () => thread.messages.some((m) => typeof m.expiresAt === 'number'),
+    () => thread.messages.some((m) => m.sender === 'me' && typeof m.expiresAt === 'number'),
     [thread.messages]
   );
 
@@ -1239,22 +1239,10 @@ export function ChatRoomView({
                                 <span className="mt-2 text-xs font-semibold tracking-wide">
                                   Tap to view
                                 </span>
-                                {((msg.viewDurationSec ?? 0) > 0 || !canSavePhoto) && (
-                                  <span className="mt-0.5 text-[11px] text-zinc-200/90">
-                                    {[
-                                      (msg.viewDurationSec ?? 0) > 0
-                                        ? `Deletes in ${formatDurationLabel(msg.viewDurationSec!)}`
-                                        : '',
-                                      !canSavePhoto ? 'View only' : '',
-                                    ]
-                                      .filter(Boolean)
-                                      .join(' · ')}
-                                  </span>
-                                )}
                               </div>
                             )}
 
-                            {!isPeerHidden && remainingMs !== null && (
+                            {mine && remainingMs !== null && (
                               <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-[11px] font-semibold tabular-nums text-amber-200 backdrop-blur-sm">
                                 <Clock className="h-3 w-3" aria-hidden="true" />
                                 <span>{formatCountdownRemaining(remainingMs)}</span>
@@ -1830,7 +1818,7 @@ export function ChatRoomView({
                   </p>
                   <p className="flex items-center gap-1.5 text-xs tabular-nums text-zinc-400">
                     <span>{formatMessageTime(lightboxMsg.ts)}</span>
-                    {lightboxRemainingMs !== null && (
+                    {lightboxMsg.sender === 'me' && lightboxRemainingMs !== null && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="font-medium text-amber-300">

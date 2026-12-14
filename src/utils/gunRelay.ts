@@ -741,3 +741,83 @@ export function subscribeAcksFromGun(
     }
   };
 }
+
+export interface GunImageViewEvent {
+  id: string;
+  viewedAt: number;
+  expiresAt?: number;
+}
+
+export function pushImageViewToGun(
+  senderUsername: string,
+  msgId: string,
+  viewedAt: number,
+  expiresAt?: number
+): Promise<boolean> {
+  return trackGunWrite(pushImageViewToGunInternal(senderUsername, msgId, viewedAt, expiresAt));
+}
+
+async function pushImageViewToGunInternal(
+  senderUsername: string,
+  msgId: string,
+  viewedAt: number,
+  expiresAt?: number
+): Promise<boolean> {
+  const cleanSender = senderUsername.trim().toLowerCase();
+  if (!cleanSender || !msgId) return false;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+
+  await ensureRelayConnected(1400);
+  await gunPutWithTimeout(
+    getGunRoot().get('imgviews').get(cleanSender).get(msgId),
+    {
+      id: msgId,
+      viewedAt,
+      expiresAt: typeof expiresAt === 'number' && expiresAt > 0 ? expiresAt : 0,
+      ts: Date.now(),
+    },
+    1000
+  );
+  return true;
+}
+
+export function subscribeImageViewsFromGun(
+  username: string,
+  onViewed: (ev: GunImageViewEvent) => void
+): () => void {
+  const clean = username.trim().toLowerCase();
+  if (!clean) return () => {};
+  let disposed = false;
+  const viewsNode = getGunRoot().get('imgviews').get(clean);
+
+  const handleRaw = (raw: unknown) => {
+    if (disposed || !raw || typeof raw !== 'object') return;
+    const rec = raw as { id?: unknown; viewedAt?: unknown; expiresAt?: unknown };
+    if (typeof rec.id !== 'string' || !rec.id) return;
+    const viewedAt = typeof rec.viewedAt === 'number' ? rec.viewedAt : Date.now();
+    const expiresAt =
+      typeof rec.expiresAt === 'number' && rec.expiresAt > 0 ? rec.expiresAt : undefined;
+    onViewed({ id: rec.id, viewedAt, expiresAt });
+  };
+
+  const sub = viewsNode.map().on(handleRaw);
+  const refresh = () => {
+    if (disposed || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+    viewsNode.map().once(handleRaw);
+  };
+  const initTimer = window.setTimeout(refresh, 600);
+  const onOnline = () => window.setTimeout(refresh, 350);
+  window.addEventListener('online', onOnline);
+
+  return () => {
+    disposed = true;
+    window.clearTimeout(initTimer);
+    window.removeEventListener('online', onOnline);
+    try {
+      (sub as unknown as { off?: () => void })?.off?.();
+    } catch {
+      // Ignore off error
+    }
+  };
+}
+

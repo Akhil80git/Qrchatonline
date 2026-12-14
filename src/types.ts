@@ -143,6 +143,7 @@ export type WirePacket =
     }
   | { type: 'img-chunk'; id: string; index: number; data: string }
   | { type: 'img-end'; id: string }
+  | { type: 'img-viewed'; id: string; viewedAt: number; expiresAt?: number }
   | { type: 'ack'; id: string }
   | { type: 'delete'; id: string }
   | { type: 'clear' }

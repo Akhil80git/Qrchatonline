@@ -656,17 +656,17 @@ export default function App() {
                     type="button"
                     onClick={() => setShowSettingsModal(true)}
                     aria-label="Open photo privacy settings"
-                    className={`relative flex h-11 w-11 items-center justify-center rounded-full border transition-colors active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+                    className={`relative flex h-8 w-8 items-center justify-center rounded-full border transition-colors active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
                       showSettingsModal
                         ? 'border-violet-500/60 bg-violet-500/15 text-violet-600 dark:text-violet-300'
                         : 'border-[var(--app-border)] bg-[var(--app-surface-2)] text-[var(--app-text-muted)] hover:text-[var(--app-text)]'
                     }`}
                   >
-                    <Settings className="h-5 w-5" aria-hidden="true" />
+                    <Settings className="h-3.5 w-3.5" aria-hidden="true" />
                     {(!imagePrivacy.allowDownload || imagePrivacy.viewDurationSec > 0) && (
                       <span
                         aria-hidden="true"
-                        className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-violet-500"
+                        className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-violet-500"
                       />
                     )}
                   </button>

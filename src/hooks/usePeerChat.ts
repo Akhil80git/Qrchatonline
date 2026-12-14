@@ -56,8 +56,10 @@ import {
 } from '../utils/mailboxStorage';
 import {
   forceGunReconnect,
+  pushImageViewToGun,
   pushMailboxItemToGun,
   subscribeAcksFromGun,
+  subscribeImageViewsFromGun,
   subscribeInboxFromGun,
 } from '../utils/gunRelay';
 import {
@@ -634,14 +636,82 @@ export function usePeerChat({
       });
     };
 
+    const applySenderImageView = (id: string, viewedAt: number, incomingExpiresAt?: number) => {
+      if (!id) return;
+      void removeOutboxItemById(id);
+      const now = Date.now();
+      let shouldDropMedia = false;
+
+      setThreads((prev) => {
+        let changed = false;
+        const next: Record<string, ChatThread> = {};
+        for (const [pid, thread] of Object.entries(prev)) {
+          let tChanged = false;
+          const nextMsgs: ChatMessage[] = [];
+          for (const m of thread.messages) {
+            if (m.id === id && m.kind === 'image' && m.sender === 'me') {
+              const dur =
+                typeof m.viewDurationSec === 'number' && m.viewDurationSec > 0
+                  ? m.viewDurationSec
+                  : 0;
+              const targetExpiresAt =
+                typeof incomingExpiresAt === 'number' && incomingExpiresAt > 0
+                  ? incomingExpiresAt
+                  : dur > 0
+                    ? viewedAt + dur * 1000
+                    : undefined;
+
+              if (typeof targetExpiresAt === 'number' && targetExpiresAt <= now) {
+                tChanged = true;
+                shouldDropMedia = true;
+                continue;
+              }
+              if (
+                m.viewedAt !== viewedAt ||
+                m.expiresAt !== targetExpiresAt ||
+                m.status !== 'delivered'
+              ) {
+                tChanged = true;
+                nextMsgs.push({
+                  ...m,
+                  viewedAt: m.viewedAt ?? viewedAt,
+                  expiresAt: m.expiresAt ?? targetExpiresAt,
+                  status: 'delivered',
+                });
+                continue;
+              }
+            }
+            nextMsgs.push(m);
+          }
+          if (tChanged) {
+            changed = true;
+            next[pid] = { ...thread, messages: nextMsgs };
+          } else {
+            next[pid] = thread;
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      if (shouldDropMedia) {
+        revokeRuntimeMedia(id);
+        if (canPersistRef.current) {
+          void deletePersistedMediaById(id);
+        }
+      }
+    };
+
     const bus = openSyncBus();
     if (bus) {
       bus.onmessage = (ev) => {
         const msg = ev.data as {
           type?: string;
+          id?: string;
           toUsername?: string;
           fromUsername?: string;
           ids?: string[];
+          viewedAt?: number;
+          expiresAt?: number;
         };
         if (msg?.type === 'mailbox-updated' && msg.toUsername === activeUsername) {
           void deliverMailboxItems();
@@ -651,6 +721,12 @@ export function usePeerChat({
           Array.isArray(msg.ids)
         ) {
           markAckDelivered(msg.ids);
+        } else if (
+          msg?.type === 'img-viewed' &&
+          msg.fromUsername === activeUsername &&
+          typeof msg.id === 'string'
+        ) {
+          applySenderImageView(msg.id, msg.viewedAt || Date.now(), msg.expiresAt);
         }
       };
     }
@@ -661,6 +737,10 @@ export function usePeerChat({
 
     const unsubscribeGunAcks = subscribeAcksFromGun(activeUsername, (msgId) => {
       markAckDelivered([msgId]);
+    });
+
+    const unsubscribeGunImgViews = subscribeImageViewsFromGun(activeUsername, (ev) => {
+      applySenderImageView(ev.id, ev.viewedAt, ev.expiresAt);
     });
 
     const onOnline = () => {
@@ -692,6 +772,7 @@ export function usePeerChat({
     return () => {
       unsubscribeGunInbox();
       unsubscribeGunAcks();
+      unsubscribeGunImgViews();
       bus?.close();
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisibility);
@@ -1057,6 +1138,57 @@ export function usePeerChat({
                 },
               };
             });
+          }
+          break;
+        }
+        case 'img-viewed': {
+          if (typeof packet.id !== 'string' || typeof packet.viewedAt !== 'number') return;
+          void removeOutboxItemById(packet.id);
+          const now = Date.now();
+          let dropImmediate = false;
+
+          setThreads((prev) => {
+            const existing = prev[peerId];
+            if (!existing) return prev;
+            let changed = false;
+            const nextMsgs: ChatMessage[] = [];
+            for (const m of existing.messages) {
+              if (m.id === packet.id && m.kind === 'image' && m.sender === 'me') {
+                const dur =
+                  typeof m.viewDurationSec === 'number' && m.viewDurationSec > 0
+                    ? m.viewDurationSec
+                    : 0;
+                const targetExpiresAt =
+                  typeof packet.expiresAt === 'number' && packet.expiresAt > 0
+                    ? packet.expiresAt
+                    : dur > 0
+                      ? packet.viewedAt + dur * 1000
+                      : undefined;
+                if (typeof targetExpiresAt === 'number' && targetExpiresAt <= now) {
+                  changed = true;
+                  dropImmediate = true;
+                  continue;
+                }
+                changed = true;
+                nextMsgs.push({
+                  ...m,
+                  viewedAt: m.viewedAt ?? packet.viewedAt,
+                  expiresAt: m.expiresAt ?? targetExpiresAt,
+                  status: 'delivered',
+                });
+                continue;
+              }
+              nextMsgs.push(m);
+            }
+            if (!changed) return prev;
+            return { ...prev, [peerId]: { ...existing, messages: nextMsgs } };
+          });
+
+          if (dropImmediate) {
+            revokeRuntimeMedia(packet.id);
+            if (canPersistRef.current) {
+              void deletePersistedMediaById(packet.id);
+            }
           }
           break;
         }
@@ -2200,7 +2332,17 @@ export function usePeerChat({
 
   const markImageViewed = useCallback(
     (peerId: string, messageId: string) => {
-      const now = Date.now();
+      const targetMsg = threadsRef.current[peerId]?.messages.find((m) => m.id === messageId);
+      if (!targetMsg || targetMsg.kind !== 'image' || targetMsg.sender !== 'peer') return;
+      if (targetMsg.viewedAt) return;
+
+      const viewedAt = Date.now();
+      const dur =
+        typeof targetMsg.viewDurationSec === 'number' && targetMsg.viewDurationSec > 0
+          ? targetMsg.viewDurationSec
+          : 0;
+      const expiresAt = dur > 0 ? viewedAt + dur * 1000 : undefined;
+
       setThreads((prev) => {
         const existing = prev[peerId];
         if (!existing) return prev;
@@ -2209,34 +2351,69 @@ export function usePeerChat({
           if (m.id !== messageId || m.kind !== 'image' || m.sender !== 'peer') return m;
           if (m.viewedAt) return m;
           changed = true;
-          const dur =
-            typeof m.viewDurationSec === 'number' && m.viewDurationSec > 0
-              ? m.viewDurationSec
-              : 0;
           return {
             ...m,
-            viewedAt: now,
-            expiresAt: dur > 0 ? now + dur * 1000 : undefined,
+            viewedAt,
+            expiresAt,
           };
         });
         if (!changed) return prev;
         return { ...prev, [peerId]: { ...existing, messages: nextMsgs } };
       });
+
+      // Notify sender across WebRTC P2P, BroadcastChannel, and GunDB so sender timer & deletion stay in sync
+      const viewPacket: WirePacket = {
+        type: 'img-viewed',
+        id: messageId,
+        viewedAt,
+        expiresAt,
+      };
+      const conn = connsRef.current.get(peerId);
+      if (conn && isConnHealthy(conn)) {
+        try {
+          conn.send(viewPacket);
+        } catch {
+          const list = pendingQueueRef.current.get(peerId) ?? [];
+          list.push(viewPacket);
+          pendingQueueRef.current.set(peerId, list);
+        }
+      } else {
+        const list = pendingQueueRef.current.get(peerId) ?? [];
+        list.push(viewPacket);
+        pendingQueueRef.current.set(peerId, list);
+      }
+
+      const senderUsername =
+        threadsRef.current[peerId]?.peerUsername || peerIdToUsername(peerId);
+      const viewerUsername = currentUserRef.current?.username;
+      if (senderUsername && viewerUsername) {
+        postSyncBusEvent({
+          type: 'img-viewed',
+          id: messageId,
+          fromUsername: senderUsername,
+          toUsername: viewerUsername,
+          viewedAt,
+          expiresAt,
+        });
+      }
+      if (senderUsername) {
+        void pushImageViewToGun(senderUsername, messageId, viewedAt, expiresAt);
+      }
     },
     [setThreads]
   );
 
-  // Automatically delete expired timed photos when their countdown finishes
+  // Automatically delete expired timed photos when their countdown finishes (on both sides)
   useEffect(() => {
     let earliestExpiry = Infinity;
     const now = Date.now();
-    const expiredItems: Array<{ peerId: string; id: string }> = [];
+    const expiredItems: Array<{ peerId: string; id: string; isPeerMsg: boolean }> = [];
 
     for (const [pid, thread] of Object.entries(threads)) {
       for (const m of thread.messages) {
         if (typeof m.expiresAt === 'number') {
           if (m.expiresAt <= now) {
-            expiredItems.push({ peerId: pid, id: m.id });
+            expiredItems.push({ peerId: pid, id: m.id, isPeerMsg: m.sender === 'peer' });
           } else if (m.expiresAt < earliestExpiry) {
             earliestExpiry = m.expiresAt;
           }
@@ -2244,15 +2421,27 @@ export function usePeerChat({
       }
     }
 
-    if (expiredItems.length > 0) {
-      for (const item of expiredItems) {
+    const purgeExpiredList = (items: Array<{ peerId: string; id: string; isPeerMsg: boolean }>) => {
+      if (items.length === 0) return;
+      for (const item of items) {
         revokeRuntimeMedia(item.id);
         if (canPersistRef.current) {
           void deletePersistedMediaById(item.id);
         }
+        if (item.isPeerMsg) {
+          const conn = connsRef.current.get(item.peerId);
+          if (conn && isConnHealthy(conn)) {
+            try {
+              const delPacket: WirePacket = { type: 'delete', id: item.id };
+              conn.send(delPacket);
+            } catch {
+              // Ignore P2P send error; GunDB imgviews handles offline deletion sync
+            }
+          }
+        }
       }
       const expiredByPeer = new Map<string, Set<string>>();
-      for (const item of expiredItems) {
+      for (const item of items) {
         const set = expiredByPeer.get(item.peerId) ?? new Set<string>();
         set.add(item.id);
         expiredByPeer.set(item.peerId, set);
@@ -2276,6 +2465,10 @@ export function usePeerChat({
         }
         return changed ? next : prev;
       });
+    };
+
+    if (expiredItems.length > 0) {
+      purgeExpiredList(expiredItems);
       return;
     }
 
@@ -2283,46 +2476,15 @@ export function usePeerChat({
     const delayMs = Math.max(200, Math.min(earliestExpiry - now + 40, 60_000));
     const timer = window.setTimeout(() => {
       const tsNow = Date.now();
-      const dueIds: Array<{ peerId: string; id: string }> = [];
+      const dueIds: Array<{ peerId: string; id: string; isPeerMsg: boolean }> = [];
       for (const [pid, t] of Object.entries(threadsRef.current)) {
         for (const m of t.messages) {
           if (typeof m.expiresAt === 'number' && m.expiresAt <= tsNow) {
-            dueIds.push({ peerId: pid, id: m.id });
+            dueIds.push({ peerId: pid, id: m.id, isPeerMsg: m.sender === 'peer' });
           }
         }
       }
-      if (dueIds.length === 0) return;
-      for (const item of dueIds) {
-        revokeRuntimeMedia(item.id);
-        if (canPersistRef.current) {
-          void deletePersistedMediaById(item.id);
-        }
-      }
-      const byPeer = new Map<string, Set<string>>();
-      for (const item of dueIds) {
-        const set = byPeer.get(item.peerId) ?? new Set<string>();
-        set.add(item.id);
-        byPeer.set(item.peerId, set);
-      }
-      setThreads((prev) => {
-        let changed = false;
-        const next: Record<string, ChatThread> = {};
-        for (const [pid, t] of Object.entries(prev)) {
-          const dropSet = byPeer.get(pid);
-          if (!dropSet) {
-            next[pid] = t;
-            continue;
-          }
-          const filtered = t.messages.filter((m) => !dropSet.has(m.id));
-          if (filtered.length !== t.messages.length) {
-            changed = true;
-            next[pid] = { ...t, messages: filtered };
-          } else {
-            next[pid] = t;
-          }
-        }
-        return changed ? next : prev;
-      });
+      purgeExpiredList(dueIds);
     }, delayMs);
     return () => window.clearTimeout(timer);
   }, [threads, setThreads]);

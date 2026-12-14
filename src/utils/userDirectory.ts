@@ -12,7 +12,15 @@ export type SyncBusEvent =
   | { type: 'directory-updated'; ts: number }
   | { type: 'mailbox-updated'; toUsername: string; fromUsername: string; ts: number }
   | { type: 'presence'; username: string; online: boolean; ts: number }
-  | { type: 'delivered-ack'; ids: string[]; toUsername: string; fromUsername: string };
+  | { type: 'delivered-ack'; ids: string[]; toUsername: string; fromUsername: string }
+  | {
+      type: 'img-viewed';
+      id: string;
+      fromUsername: string;
+      toUsername: string;
+      viewedAt: number;
+      expiresAt?: number;
+    };
 
 export function normalizeUsername(raw: string): string {
   return raw
