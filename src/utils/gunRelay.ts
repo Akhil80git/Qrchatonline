@@ -821,3 +821,115 @@ export function subscribeImageViewsFromGun(
   };
 }
 
+export interface StoredPushSubscription {
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+}
+
+const pushSubCache = new Map<string, { sub: StoredPushSubscription | null; fetchedAt: number }>();
+
+export function publishPushSubscriptionToGun(
+  username: string,
+  sub: PushSubscriptionJSON
+): Promise<boolean> {
+  const clean = username.trim().toLowerCase();
+  const endpoint = typeof sub.endpoint === 'string' ? sub.endpoint.trim() : '';
+  const p256dh = typeof sub.keys?.p256dh === 'string' ? sub.keys.p256dh.trim() : '';
+  const auth = typeof sub.keys?.auth === 'string' ? sub.keys.auth.trim() : '';
+  if (!clean || !endpoint || !p256dh || !auth) return Promise.resolve(false);
+
+  pushSubCache.set(clean, { sub: { endpoint, keys: { p256dh, auth } }, fetchedAt: Date.now() });
+  return trackGunWrite(
+    (async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+      await ensureRelayConnected(1200);
+      await gunPutWithTimeout(
+        getGunRoot().get('pushsubs').get(clean),
+        {
+          username: clean,
+          endpoint,
+          p256dh,
+          auth,
+          active: true,
+          updatedAt: Date.now(),
+        },
+        1000
+      );
+      return true;
+    })()
+  );
+}
+
+export function removePushSubscriptionFromGun(username: string): Promise<void> {
+  const clean = username.trim().toLowerCase();
+  if (!clean) return Promise.resolve();
+  pushSubCache.delete(clean);
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return Promise.resolve();
+  return gunPutWithTimeout(
+    getGunRoot().get('pushsubs').get(clean),
+    {
+      username: clean,
+      endpoint: '',
+      p256dh: '',
+      auth: '',
+      active: false,
+      updatedAt: Date.now(),
+    },
+    800
+  );
+}
+
+export async function fetchPushSubscriptionFromGun(
+  username: string
+): Promise<StoredPushSubscription | null> {
+  const clean = username.trim().toLowerCase();
+  if (!clean) return null;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+
+  const cached = pushSubCache.get(clean);
+  if (cached && Date.now() - cached.fetchedAt < 60_000) {
+    return cached.sub;
+  }
+
+  await ensureRelayConnected(1000);
+  return new Promise<StoredPushSubscription | null>((resolve) => {
+    let settled = false;
+    const finish = (val: StoredPushSubscription | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      pushSubCache.set(clean, { sub: val, fetchedAt: Date.now() });
+      resolve(val);
+    };
+    const timer = window.setTimeout(() => finish(null), 1300);
+
+    try {
+      getGunRoot()
+        .get('pushsubs')
+        .get(clean)
+        .once((raw: unknown) => {
+          if (!raw || typeof raw !== 'object') return;
+          const rec = raw as Record<string, unknown>;
+          if (rec.active === false) {
+            finish(null);
+            return;
+          }
+          const endpoint = typeof rec.endpoint === 'string' ? rec.endpoint.trim() : '';
+          const p256dh = typeof rec.p256dh === 'string' ? rec.p256dh.trim() : '';
+          const auth = typeof rec.auth === 'string' ? rec.auth.trim() : '';
+          if (endpoint && p256dh && auth) {
+            finish({ endpoint, keys: { p256dh, auth } });
+          } else {
+            finish(null);
+          }
+        });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+

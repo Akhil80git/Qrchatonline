@@ -836,6 +836,7 @@ export default function App() {
       {showSettingsModal && (
         <SettingsModal
           settings={imagePrivacy}
+          currentUsername={currentUser?.username}
           onChange={setImagePrivacy}
           onClose={() => setShowSettingsModal(false)}
         />

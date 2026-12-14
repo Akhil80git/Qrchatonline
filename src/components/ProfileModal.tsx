@@ -168,7 +168,7 @@ export function ProfileModal({
 
   const handleRequestNotifications = async () => {
     const next = !(notifEnabled && notifPermission === 'granted');
-    const res = await toggleSystemNotifications(next);
+    const res = await toggleSystemNotifications(next, currentUser?.username);
     setNotifPermission(res.permission);
     setNotifEnabled(res.enabled);
   };

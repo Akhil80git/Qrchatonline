@@ -67,7 +67,12 @@ import {
   peerIdToUsername,
   postSyncBusEvent,
 } from '../utils/userDirectory';
-import { showChatSystemNotification } from '../utils/notifications';
+import {
+  ensureWebPushSubscription,
+  isNotificationsActive,
+  sendRemoteWebPush,
+  showChatSystemNotification,
+} from '../utils/notifications';
 
 interface UsePeerChatOptions {
   isInstalled: boolean;
@@ -671,6 +676,9 @@ export function usePeerChat({
     if (!activeUsername) return;
     void deliverMailboxItems();
     void flushLocalOutboxToGun();
+    if (isNotificationsActive()) {
+      void ensureWebPushSubscription(activeUsername);
+    }
 
     const markAckDelivered = (ackIds: string[]) => {
       if (ackIds.length === 0) return;
@@ -2147,6 +2155,13 @@ export function usePeerChat({
           });
         });
         void pushMailboxItemToGun(mailboxItem);
+        void sendRemoteWebPush({
+          toUsername: targetUsername,
+          title: senderUser.displayName || `@${senderUser.username}`,
+          body: rawText,
+          peerId: ownPeerId,
+          kind: 'text',
+        });
       }
 
       if (conn && isOpen) {
@@ -2337,6 +2352,13 @@ export function usePeerChat({
               ts,
             });
             await pushMailboxItemToGun(mailboxItem);
+            void sendRemoteWebPush({
+              toUsername: targetUsernameSnapshot,
+              title: senderSnapshot.displayName || `@${senderSnapshot.username}`,
+              body: 'Sent you a photo',
+              peerId: senderPeerIdSnapshot,
+              kind: 'image',
+            });
           }
 
           enqueueImageTransfer(peerId, {

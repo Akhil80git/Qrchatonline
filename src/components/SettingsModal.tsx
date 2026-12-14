@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react';
 import type { ImagePrivacySettings } from '../types';
 import { formatDurationLabel } from '../utils/mediaPrivacy';
 import {
+  ensureWebPushSubscription,
+  fetchServerPushConfig,
   getNotificationPermission,
   loadNotificationEnabled,
   toggleSystemNotifications,
@@ -11,6 +13,7 @@ import {
 
 interface SettingsModalProps {
   settings: ImagePrivacySettings;
+  currentUsername?: string | null;
   onChange: (next: ImagePrivacySettings) => void;
   onClose: () => void;
 }
@@ -34,7 +37,7 @@ function decomposeDuration(seconds: number): { value: string; unit: TimeUnit } {
   return { value: String(seconds), unit: 'sec' };
 }
 
-export function SettingsModal({ settings, onChange, onClose }: SettingsModalProps) {
+export function SettingsModal({ settings, currentUsername, onChange, onClose }: SettingsModalProps) {
   const initial = decomposeDuration(settings.viewDurationSec);
   const [customValue, setCustomValue] = useState(initial.value);
   const [customUnit, setCustomUnit] = useState<TimeUnit>(initial.unit);
@@ -44,6 +47,8 @@ export function SettingsModal({ settings, onChange, onClose }: SettingsModalProp
   const [notifEnabled, setNotifEnabled] = useState<boolean>(() =>
     loadNotificationEnabled() && getNotificationPermission() === 'granted'
   );
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [serverConfigured, setServerConfigured] = useState<boolean | null>(null);
   const [notifBusy, setNotifBusy] = useState(false);
 
   useEffect(() => {
@@ -52,14 +57,34 @@ export function SettingsModal({ settings, onChange, onClose }: SettingsModalProp
     setCustomUnit(next.unit);
   }, [settings.viewDurationSec]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void fetchServerPushConfig().then((cfg) => {
+      if (cancelled) return;
+      setServerConfigured(cfg.configured);
+      if (cfg.configured && notifEnabled && notifPerm === 'granted') {
+        void ensureWebPushSubscription(currentUsername).then((res) => {
+          if (!cancelled) setPushSubscribed(res.subscribed);
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUsername, notifEnabled, notifPerm]);
+
   const handleToggleNotifications = async () => {
     if (notifBusy) return;
     setNotifBusy(true);
     try {
       const nextEnable = !(notifEnabled && notifPerm === 'granted');
-      const res = await toggleSystemNotifications(nextEnable);
+      const res = await toggleSystemNotifications(nextEnable, currentUsername);
       setNotifPerm(res.permission);
       setNotifEnabled(res.enabled);
+      setPushSubscribed(res.pushSubscribed);
+      if (res.enabled) {
+        setServerConfigured(res.serverConfigured);
+      }
     } finally {
       setNotifBusy(false);
     }
@@ -146,7 +171,11 @@ export function SettingsModal({ settings, onChange, onClose }: SettingsModalProp
                       {notifPerm === 'denied'
                         ? 'Blocked in browser settings — allow notifications for this site to receive alerts.'
                         : notifEnabled
-                          ? 'On — new chats & photos pop up in your phone notification bar even while using other apps.'
+                          ? pushSubscribed
+                            ? 'Web Push active — alerts arrive in your phone notification bar even when the app is closed.'
+                            : serverConfigured === false
+                              ? 'Active while app is open or minimized. Add VAPID keys in Vercel Settings for closed-app push.'
+                              : 'On — new chats & photos pop up in your phone notification bar even while using other apps.'
                           : 'Turn on to get real notification bar alerts whenever anyone sends you a chat or photo.'}
                     </p>
                   </div>

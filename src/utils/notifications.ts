@@ -1,3 +1,9 @@
+import {
+  fetchPushSubscriptionFromGun,
+  publishPushSubscriptionToGun,
+  removePushSubscriptionFromGun,
+} from './gunRelay';
+
 const NOTIF_ENABLED_KEY = 'blinkqr_notif_enabled_v1';
 const MAILBOX_DB = 'blinkqr_mailbox_v1';
 const DEVICE_STATE_STORE = 'device_state';
@@ -75,7 +81,19 @@ export function saveNotificationEnabled(enabled: boolean): void {
   void syncNotificationFlagToIdb(enabled);
 }
 
-async function getReadyServiceWorker(timeoutMs = 800): Promise<ServiceWorkerRegistration | null> {
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; i++) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+async function getReadyServiceWorker(timeoutMs = 900): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   try {
     const existing = await navigator.serviceWorker.getRegistration();
@@ -112,6 +130,116 @@ async function registerBackgroundSync(): Promise<void> {
     }
   } catch {
     // Ignore PeriodicSync permission denial
+  }
+}
+
+export async function fetchServerPushConfig(): Promise<{
+  configured: boolean;
+  publicKey: string | null;
+}> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { configured: false, publicKey: null };
+  }
+  try {
+    const res = await fetch('/api/push-config', { cache: 'no-store' });
+    if (!res.ok) return { configured: false, publicKey: null };
+    const data = (await res.json()) as { configured?: unknown; publicKey?: unknown };
+    const configured = Boolean(data.configured) && typeof data.publicKey === 'string' && Boolean(data.publicKey);
+    return {
+      configured,
+      publicKey: configured ? (data.publicKey as string) : null,
+    };
+  } catch {
+    return { configured: false, publicKey: null };
+  }
+}
+
+export async function ensureWebPushSubscription(
+  username?: string | null
+): Promise<{ subscribed: boolean; serverConfigured: boolean }> {
+  if (!isNotificationsActive()) {
+    return { subscribed: false, serverConfigured: false };
+  }
+
+  const config = await fetchServerPushConfig();
+  if (!config.configured || !config.publicKey) {
+    return { subscribed: false, serverConfigured: false };
+  }
+
+  const reg = await getReadyServiceWorker(1400);
+  if (!reg || !('pushManager' in reg)) {
+    return { subscribed: false, serverConfigured: true };
+  }
+
+  try {
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(config.publicKey),
+      });
+    }
+    const json = sub.toJSON();
+    if (username) {
+      void publishPushSubscriptionToGun(username, json);
+    }
+    return { subscribed: true, serverConfigured: true };
+  } catch {
+    return { subscribed: false, serverConfigured: true };
+  }
+}
+
+export async function clearWebPushSubscription(username?: string | null): Promise<void> {
+  const reg = await getReadyServiceWorker(800);
+  if (reg && 'pushManager' in reg) {
+    try {
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) await sub.unsubscribe();
+    } catch {
+      // Ignore unsubscribe errors
+    }
+  }
+  if (username) {
+    void removePushSubscriptionFromGun(username);
+  }
+}
+
+export async function sendRemoteWebPush(params: {
+  toUsername: string;
+  title: string;
+  body: string;
+  peerId: string;
+  kind: 'text' | 'image';
+}): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  const cleanUser = params.toUsername.trim().toLowerCase();
+  if (!cleanUser) return;
+
+  try {
+    const subscription = await fetchPushSubscriptionFromGun(cleanUser);
+    if (!subscription) return;
+
+    const res = await fetch('/api/send-push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subscription,
+        payload: {
+          title: params.title,
+          body: params.kind === 'image' ? 'Sent you a photo' : params.body,
+          peerId: params.peerId,
+          kind: params.kind,
+        },
+      }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { expired?: boolean };
+      if (data.expired) {
+        void removePushSubscriptionFromGun(cleanUser);
+      }
+    }
+  } catch {
+    // Ignore transient push errors; GunDB + WebRTC delivery remains primary
   }
 }
 
@@ -153,16 +281,33 @@ async function dispatchSystemNotification(
 }
 
 export async function toggleSystemNotifications(
-  enable: boolean
-): Promise<{ enabled: boolean; permission: NotifPermissionState }> {
+  enable: boolean,
+  username?: string | null
+): Promise<{
+  enabled: boolean;
+  permission: NotifPermissionState;
+  serverConfigured: boolean;
+  pushSubscribed: boolean;
+}> {
   if (!enable) {
     saveNotificationEnabled(false);
-    return { enabled: false, permission: getNotificationPermission() };
+    await clearWebPushSubscription(username);
+    return {
+      enabled: false,
+      permission: getNotificationPermission(),
+      serverConfigured: false,
+      pushSubscribed: false,
+    };
   }
 
   if (typeof Notification === 'undefined') {
     saveNotificationEnabled(false);
-    return { enabled: false, permission: 'unsupported' };
+    return {
+      enabled: false,
+      permission: 'unsupported',
+      serverConfigured: false,
+      pushSubscribed: false,
+    };
   }
 
   let perm: NotificationPermission = Notification.permission;
@@ -176,14 +321,22 @@ export async function toggleSystemNotifications(
 
   if (perm !== 'granted') {
     saveNotificationEnabled(false);
-    return { enabled: false, permission: perm };
+    return {
+      enabled: false,
+      permission: perm,
+      serverConfigured: false,
+      pushSubscribed: false,
+    };
   }
 
   saveNotificationEnabled(true);
   void registerBackgroundSync();
+  const pushRes = await ensureWebPushSubscription(username);
 
   await dispatchSystemNotification('BlinkQR Notifications On', {
-    body: 'New chats & photos will appear here in your notification tray.',
+    body: pushRes.subscribed
+      ? 'Background Web Push active — alerts arrive even when app is closed.'
+      : 'New chats & photos will appear here in your notification tray.',
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
     tag: 'blinkqr-notifications-enabled',
@@ -191,7 +344,12 @@ export async function toggleSystemNotifications(
     data: { url: '/' },
   });
 
-  return { enabled: true, permission: 'granted' };
+  return {
+    enabled: true,
+    permission: 'granted',
+    serverConfigured: pushRes.serverConfigured,
+    pushSubscribed: pushRes.subscribed,
+  };
 }
 
 export async function showChatSystemNotification(params: {

@@ -189,6 +189,66 @@ self.addEventListener('message', (event) => {
   }
 });
 
+self.addEventListener('push', (event) => {
+  event.waitUntil(
+    (async () => {
+      let enabled = true;
+      const db = await openSwDb();
+      if (db) {
+        try {
+          enabled = await new Promise((resolve) => {
+            try {
+              const tx = db.transaction([DEVICE_STATE_STORE], 'readonly');
+              const req = tx.objectStore(DEVICE_STATE_STORE).get('notificationsEnabled');
+              req.onsuccess = () => resolve(req.result ? req.result.value !== false : true);
+              req.onerror = () => resolve(true);
+            } catch {
+              resolve(true);
+            }
+          });
+        } finally {
+          db.close();
+        }
+      }
+      if (!enabled) return;
+
+      let data = {};
+      if (event.data) {
+        try {
+          data = event.data.json();
+        } catch {
+          data = { body: event.data.text() };
+        }
+      }
+
+      const title = typeof data.title === 'string' && data.title ? data.title : 'BlinkQR';
+      const body = typeof data.body === 'string' && data.body ? data.body : 'New message received';
+      const peerId = typeof data.peerId === 'string' && data.peerId ? data.peerId : null;
+
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of clients) {
+        if (client.focused && client.visibilityState === 'visible') {
+          client.postMessage({ type: 'PUSH_RECEIVED', peerId });
+          return;
+        }
+      }
+
+      await self.registration.showNotification(title, {
+        body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        tag: peerId ? `blinkqr-chat-${peerId}` : 'blinkqr-push',
+        renotify: true,
+        vibrate: [160, 70, 160],
+        data: {
+          url: peerId ? `/?openChat=${encodeURIComponent(peerId)}` : '/',
+          peerId,
+        },
+      });
+    })()
+  );
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
