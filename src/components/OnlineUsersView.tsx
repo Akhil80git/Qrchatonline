@@ -56,8 +56,12 @@ export function OnlineUsersView({
     !exactMatchExists &&
     currentUser?.username !== normalizedQuery;
 
-  const renderUserRow = (user: UserProfile) => (
-    <li key={user.username} className="flex items-center">
+  const renderUserRow = (user: UserProfile, idx: number) => (
+    <li
+      key={user.username}
+      style={{ borderTopColor: idx > 0 ? 'var(--app-border)' : undefined }}
+      className={`flex items-center ${idx > 0 ? 'border-t' : ''}`}
+    >
       <button
         type="button"
         onClick={() =>
@@ -67,11 +71,11 @@ export function OnlineUsersView({
             username: user.username,
           })
         }
-        className="flex min-h-[70px] min-w-0 flex-1 items-center gap-3.5 px-4 py-3 text-left transition-colors hover:bg-white/[0.04] focus-visible:bg-white/[0.04] focus-visible:outline-none"
+        className="flex min-h-[70px] min-w-0 flex-1 items-center gap-3.5 px-4 py-3 text-left transition-colors hover:bg-black/[0.03] focus-visible:bg-black/[0.04] dark:hover:bg-white/[0.04] dark:focus-visible:bg-white/[0.04] focus-visible:outline-none"
       >
         <div className="relative shrink-0">
           <div
-            className={`flex h-11 w-11 items-center justify-center rounded-full border border-white/10 bg-gradient-to-br text-sm font-semibold text-zinc-100 ${getAvatarGradient(
+            className={`flex h-11 w-11 items-center justify-center rounded-full border border-black/10 bg-gradient-to-br text-sm font-semibold text-white dark:border-white/10 ${getAvatarGradient(
               user.peerId
             )}`}
           >
@@ -79,22 +83,23 @@ export function OnlineUsersView({
           </div>
           <span
             aria-label={user.online ? 'Online' : 'Offline'}
-            className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#0E0E15] ${
-              user.online ? 'bg-emerald-400' : 'bg-zinc-500'
+            style={{ borderColor: 'var(--app-surface)' }}
+            className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 ${
+              user.online ? 'bg-emerald-400' : 'bg-zinc-400 dark:bg-zinc-500'
             }`}
           />
         </div>
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[15px] font-medium text-white">
+            <span className="truncate text-[15px] font-medium text-[var(--app-text)]">
               {user.displayName || user.username}
             </span>
             <span
               className={`shrink-0 inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium ${
                 user.online
-                  ? 'bg-emerald-500/15 text-emerald-300'
-                  : 'bg-white/[0.06] text-zinc-400'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-black/[0.06] text-[var(--app-text-muted)] dark:bg-white/[0.06]'
               }`}
             >
               {user.online ? (
@@ -110,17 +115,23 @@ export function OnlineUsersView({
               )}
             </span>
           </div>
-          <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-zinc-400">
-            <span className="truncate font-mono text-zinc-400">@{user.username}</span>
+          <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-[var(--app-text-muted)]">
+            <span className="truncate font-mono">@{user.username}</span>
             {!user.online && (
-              <span className="shrink-0 tabular-nums text-zinc-500">
+              <span className="shrink-0 tabular-nums opacity-85">
                 Seen {formatThreadTime(user.lastSeen)}
               </span>
             )}
           </div>
         </div>
 
-        <span className="ml-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-violet-300">
+        <span
+          style={{
+            backgroundColor: 'var(--app-surface-2)',
+            borderColor: 'var(--app-border)',
+          }}
+          className="ml-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border text-violet-600 dark:text-violet-300"
+        >
           <MessageCircle className="h-4 w-4" aria-hidden="true" />
         </span>
       </button>
@@ -131,12 +142,12 @@ export function OnlineUsersView({
     <section className="mx-auto w-full max-w-2xl px-5 py-6 sm:px-8 lg:py-10">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <div>
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--app-text)]">
             Global Users
           </h1>
-          <p className="mt-1 flex items-center gap-2 text-xs text-zinc-400">
-            <span className="inline-flex items-center gap-1.5 text-emerald-300">
-              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+          <p className="mt-1 flex items-center gap-2 text-xs text-[var(--app-text-muted)]">
+            <span className="inline-flex items-center gap-1.5 font-medium text-emerald-600 dark:text-emerald-300">
+              <span className="h-2 w-2 rounded-full bg-emerald-500 dark:bg-emerald-400" />
               {totalOnlineCount} online
             </span>
             <span aria-hidden="true">·</span>
@@ -159,7 +170,7 @@ export function OnlineUsersView({
       {/* Search Bar for both Online and Offline users */}
       <div className="relative mt-4">
         <Search
-          className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400"
+          className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--app-text-muted)]"
           aria-hidden="true"
         />
         <input
@@ -168,14 +179,19 @@ export function OnlineUsersView({
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search @username or name (finds offline users too)…"
           aria-label="Search users"
-          className="h-12 w-full rounded-2xl border border-white/15 bg-[#101018] pl-10 pr-10 text-sm text-white placeholder:text-zinc-500 outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-500/20"
+          style={{
+            backgroundColor: 'var(--app-surface)',
+            borderColor: 'var(--app-border)',
+            color: 'var(--app-text)',
+          }}
+          className="h-12 w-full rounded-2xl border pl-10 pr-10 text-sm placeholder:text-[var(--app-text-muted)]/75 outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-500/20"
         />
         {query && (
           <button
             type="button"
             onClick={() => setQuery('')}
             aria-label="Clear search"
-            className="absolute right-2.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"
+            className="absolute right-2.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-[var(--app-text-muted)] hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -184,13 +200,22 @@ export function OnlineUsersView({
 
       {/* Direct Connect by Username across P2P */}
       {canDirectDial && (
-        <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-violet-400/25 bg-[#161224] px-4 py-3">
+        <div
+          style={{
+            backgroundColor: 'var(--app-bubble-me)',
+            borderColor: 'var(--app-bubble-me-border)',
+          }}
+          className="mt-4 flex items-center justify-between gap-3 rounded-2xl border px-4 py-3"
+        >
           <div className="min-w-0">
-            <p className="truncate text-sm font-medium text-white">
-              Message <span className="font-mono text-violet-300">@{normalizedQuery}</span>
+            <p className="truncate text-sm font-medium text-[var(--app-text)]">
+              Message{' '}
+              <span className="font-mono text-violet-600 dark:text-violet-300">
+                @{normalizedQuery}
+              </span>
             </p>
-            <p className="text-xs text-zinc-400">
-              Connect P2P or send offline messages & photos directly
+            <p className="text-xs text-[var(--app-text-muted)]">
+              Connect P2P or send offline messages &amp; photos directly
             </p>
           </div>
           <button
@@ -212,23 +237,35 @@ export function OnlineUsersView({
       {/* Online Users Section */}
       <div className="mt-6">
         <div className="mb-2.5 flex items-center justify-between">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-emerald-300/90">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-300/90">
             Online Now ({onlineList.length})
           </h2>
         </div>
 
         {onlineList.length > 0 ? (
-          <ul className="divide-y divide-white/[0.08] overflow-hidden rounded-2xl border border-white/10 bg-[#0E0E15]">
+          <ul
+            style={{
+              backgroundColor: 'var(--app-surface)',
+              borderColor: 'var(--app-border)',
+            }}
+            className="overflow-hidden rounded-2xl border"
+          >
             {onlineList.map(renderUserRow)}
           </ul>
         ) : (
-          <div className="rounded-2xl border border-white/10 bg-[#0E0E15] px-4 py-6 text-center">
-            <Globe className="mx-auto h-6 w-6 text-zinc-500" aria-hidden="true" />
-            <p className="mt-2 text-sm font-medium text-zinc-200">
+          <div
+            style={{
+              backgroundColor: 'var(--app-surface)',
+              borderColor: 'var(--app-border)',
+            }}
+            className="rounded-2xl border px-4 py-6 text-center"
+          >
+            <Globe className="mx-auto h-6 w-6 text-[var(--app-text-muted)]" aria-hidden="true" />
+            <p className="mt-2 text-sm font-medium text-[var(--app-text)]">
               {trimmed ? 'No matching online users' : 'No other users online right now'}
             </p>
-            <p className="mt-1 text-xs text-zinc-400">
-              Search any @username above to send offline messages & photos, or scan a peer’s QR.
+            <p className="mt-1 text-xs text-[var(--app-text-muted)]">
+              Search any @username above to send offline messages &amp; photos, or scan a peer’s QR.
             </p>
           </div>
         )}
@@ -237,10 +274,16 @@ export function OnlineUsersView({
       {/* Offline Users Section */}
       {offlineList.length > 0 && (
         <div className="mt-6">
-          <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+          <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-[var(--app-text-muted)]">
             Offline Users ({offlineList.length}) — Messages Queue Automatically
           </h2>
-          <ul className="divide-y divide-white/[0.08] overflow-hidden rounded-2xl border border-white/10 bg-[#0E0E15]">
+          <ul
+            style={{
+              backgroundColor: 'var(--app-surface)',
+              borderColor: 'var(--app-border)',
+            }}
+            className="overflow-hidden rounded-2xl border"
+          >
             {offlineList.map(renderUserRow)}
           </ul>
         </div>

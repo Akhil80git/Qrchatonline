@@ -141,8 +141,11 @@ export function MyQRView({
           className="pointer-events-none absolute -inset-4 rounded-full bg-gradient-to-tr from-violet-600/20 via-fuchsia-500/15 to-amber-400/15 blur-3xl"
         />
         <div className="relative w-full max-w-[344px] rounded-[24px] bg-gradient-to-br from-violet-500 via-fuchsia-500 to-amber-400 p-[1.5px] lg:rounded-[28px] lg:p-[2px]">
-          <div className="rounded-[22.5px] bg-[#0D0D12] px-4 py-3 sm:px-5 sm:py-4 lg:rounded-[26px] lg:p-6">
-            <div className="mx-auto flex w-fit items-center justify-center rounded-xl bg-white p-1.5 lg:rounded-2xl lg:p-2.5">
+          <div
+            style={{ backgroundColor: 'var(--app-surface)' }}
+            className="rounded-[22.5px] px-4 py-3 sm:px-5 sm:py-4 lg:rounded-[26px] lg:p-6"
+          >
+            <div className="mx-auto flex w-fit items-center justify-center rounded-xl border border-black/5 bg-white p-1.5 shadow-sm lg:rounded-2xl lg:p-2.5">
               <canvas
                 ref={canvasRef}
                 aria-label={`Your chat QR code ${shortCode}`}
@@ -150,7 +153,10 @@ export function MyQRView({
               />
             </div>
 
-            <div className="mt-2.5 border-t border-white/10 pt-2 text-center lg:mt-4 lg:pt-3.5">
+            <div
+              style={{ borderColor: 'var(--app-border)' }}
+              className="mt-2.5 border-t pt-2 text-center lg:mt-4 lg:pt-3.5"
+            >
               {editingName ? (
                 <form
                   onSubmit={(e) => {
@@ -166,7 +172,12 @@ export function MyQRView({
                     maxLength={28}
                     placeholder="Your display name"
                     autoFocus
-                    className="h-10 min-w-0 flex-1 rounded-xl border border-white/15 bg-[#161620] px-3 text-sm text-white placeholder:text-zinc-500 outline-none focus:border-fuchsia-400 focus:ring-2 focus:ring-fuchsia-500/25"
+                    style={{
+                      backgroundColor: 'var(--app-surface-2)',
+                      borderColor: 'var(--app-border)',
+                      color: 'var(--app-text)',
+                    }}
+                    className="h-10 min-w-0 flex-1 rounded-xl border px-3 text-sm placeholder:text-[var(--app-text-muted)] outline-none focus:border-fuchsia-400 focus:ring-2 focus:ring-fuchsia-500/25"
                   />
                   <button
                     type="submit"
@@ -179,25 +190,25 @@ export function MyQRView({
                 <button
                   type="button"
                   onClick={() => setEditingName(true)}
-                  className="inline-flex min-h-[34px] max-w-full items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-white transition-colors hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400 lg:min-h-[40px] lg:text-base"
+                  className="inline-flex min-h-[34px] max-w-full items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-[var(--app-text)] transition-colors hover:bg-black/5 dark:hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400 lg:min-h-[40px] lg:text-base"
                 >
                   <span className="truncate">{displayName.trim() || 'Add your name'}</span>
-                  <Pencil className="h-3.5 w-3.5 shrink-0 text-fuchsia-400" aria-hidden="true" />
+                  <Pencil className="h-3.5 w-3.5 shrink-0 text-fuchsia-500 dark:text-fuchsia-400" aria-hidden="true" />
                 </button>
               )}
 
-              <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-zinc-400 lg:mt-0.5 lg:text-xs">
-                <span className="font-mono tabular-nums tracking-wide text-amber-300">
+              <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-[var(--app-text-muted)] lg:mt-0.5 lg:text-xs">
+                <span className="font-mono font-medium tabular-nums tracking-wide text-amber-600 dark:text-amber-300">
                   {shortCode}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span
                   className={
                     nodeStatus === 'error' || nodeStatus === 'offline'
-                      ? 'text-amber-400'
+                      ? 'text-amber-600 dark:text-amber-400'
                       : nodeStatus === 'ready'
-                        ? 'text-emerald-400'
-                        : 'text-zinc-400'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-[var(--app-text-muted)]'
                   }
                 >
                   {statusText}
@@ -206,7 +217,7 @@ export function MyQRView({
                   <button
                     type="button"
                     onClick={onRetryNode}
-                    className="font-medium text-sky-400 underline underline-offset-2 hover:text-sky-300"
+                    className="font-medium text-sky-600 underline underline-offset-2 hover:text-sky-500 dark:text-sky-400 dark:hover:text-sky-300"
                   >
                     Retry
                   </button>
@@ -219,13 +230,13 @@ export function MyQRView({
 
       {/* Right Column: Vivid Heading & Direct Actions */}
       <div className="relative mx-auto flex w-full max-w-[344px] flex-col lg:col-span-6 lg:mx-0 lg:max-w-md">
-        <h1 className="font-display hidden text-[clamp(2rem,3.4vw,2.75rem)] font-semibold leading-[1.1] tracking-tight text-white [text-wrap:balance] lg:block">
+        <h1 className="font-display hidden text-[clamp(2rem,3.4vw,2.75rem)] font-semibold leading-[1.1] tracking-tight text-[var(--app-text)] [text-wrap:balance] lg:block">
           Scan once,{' '}
-          <span className="bg-gradient-to-r from-violet-400 via-fuchsia-400 to-amber-300 bg-clip-text text-transparent">
+          <span className="bg-gradient-to-r from-violet-500 via-fuchsia-500 to-amber-400 bg-clip-text text-transparent dark:from-violet-400 dark:via-fuchsia-400 dark:to-amber-300">
             chat directly.
           </span>
         </h1>
-        <p className="text-center text-xs leading-snug text-zinc-400 lg:mt-4 lg:text-left lg:text-[15px] lg:leading-relaxed">
+        <p className="text-center text-xs leading-snug text-[var(--app-text-muted)] lg:mt-4 lg:text-left lg:text-[15px] lg:leading-relaxed">
           Scan with Google Lens, phone camera, or BlinkQR to open a direct private chat.
         </p>
 
@@ -233,7 +244,7 @@ export function MyQRView({
         <button
           type="button"
           onClick={onOpenScanner}
-          className="mt-2.5 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-500 via-fuchsia-500 to-rose-500 px-5 text-sm font-semibold text-white transition-opacity hover:opacity-95 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#07070A] whitespace-nowrap lg:mt-6 lg:h-12 lg:rounded-2xl"
+          className="mt-2.5 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-500 via-fuchsia-500 to-rose-500 px-5 text-sm font-semibold text-white transition-opacity hover:opacity-95 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400 whitespace-nowrap lg:mt-6 lg:h-12 lg:rounded-2xl"
         >
           <ScanLine className="h-[18px] w-[18px]" aria-hidden="true" />
           Scan someone’s QR
@@ -243,9 +254,9 @@ export function MyQRView({
         <button
           type="button"
           onClick={onOpenSplitVoice}
-          className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-[#0F1516] px-5 text-sm font-medium text-emerald-100 transition-colors hover:border-emerald-400/65 hover:bg-[#131D1F] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 whitespace-nowrap lg:mt-2.5 lg:h-12 lg:rounded-2xl"
+          className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-5 text-sm font-medium text-emerald-800 transition-colors hover:border-emerald-500/60 hover:bg-emerald-500/15 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 dark:border-emerald-400/35 dark:bg-[#0F1516] dark:text-emerald-100 dark:hover:bg-[#131D1F] whitespace-nowrap lg:mt-2.5 lg:h-12 lg:rounded-2xl"
         >
-          <Mic className="h-[18px] w-[18px] text-emerald-400" aria-hidden="true" />
+          <Mic className="h-[18px] w-[18px] text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
           Same-phone voice
         </button>
 
@@ -254,21 +265,26 @@ export function MyQRView({
           <button
             type="button"
             onClick={canShare ? handleShare : handleCopy}
-            className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#111118] px-3 text-sm font-medium text-zinc-100 transition-colors hover:border-sky-400/40 hover:bg-[#171722] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 whitespace-nowrap"
+            style={{
+              backgroundColor: 'var(--app-surface)',
+              borderColor: 'var(--app-border)',
+              color: 'var(--app-text)',
+            }}
+            className="flex h-11 items-center justify-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition-colors hover:border-sky-400/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 whitespace-nowrap"
           >
             {copied ? (
               <>
-                <Check className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                <Check className="h-4 w-4 text-emerald-500 dark:text-emerald-400" aria-hidden="true" />
                 Copied
               </>
             ) : canShare ? (
               <>
-                <Share2 className="h-4 w-4 text-sky-400" aria-hidden="true" />
+                <Share2 className="h-4 w-4 text-sky-500 dark:text-sky-400" aria-hidden="true" />
                 Share
               </>
             ) : (
               <>
-                <Copy className="h-4 w-4 text-sky-400" aria-hidden="true" />
+                <Copy className="h-4 w-4 text-sky-500 dark:text-sky-400" aria-hidden="true" />
                 Copy
               </>
             )}
@@ -278,16 +294,21 @@ export function MyQRView({
             <button
               type="button"
               onClick={handleCopy}
-              className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#111118] px-3 text-sm font-medium text-zinc-100 transition-colors hover:border-violet-400/40 hover:bg-[#171722] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 whitespace-nowrap"
+              style={{
+                backgroundColor: 'var(--app-surface)',
+                borderColor: 'var(--app-border)',
+                color: 'var(--app-text)',
+              }}
+              className="flex h-11 items-center justify-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition-colors hover:border-violet-400/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 whitespace-nowrap"
             >
               {copied ? (
                 <>
-                  <Check className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                  <Check className="h-4 w-4 text-emerald-500 dark:text-emerald-400" aria-hidden="true" />
                   Copied
                 </>
               ) : (
                 <>
-                  <Copy className="h-4 w-4 text-violet-400" aria-hidden="true" />
+                  <Copy className="h-4 w-4 text-violet-500 dark:text-violet-400" aria-hidden="true" />
                   Copy
                 </>
               )}
@@ -296,9 +317,14 @@ export function MyQRView({
             <button
               type="button"
               onClick={handleDownloadQR}
-              className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#111118] px-3 text-sm font-medium text-zinc-100 transition-colors hover:border-emerald-400/40 hover:bg-[#171722] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 whitespace-nowrap"
+              style={{
+                backgroundColor: 'var(--app-surface)',
+                borderColor: 'var(--app-border)',
+                color: 'var(--app-text)',
+              }}
+              className="flex h-11 items-center justify-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition-colors hover:border-emerald-400/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 whitespace-nowrap"
             >
-              <Download className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              <Download className="h-4 w-4 text-emerald-500 dark:text-emerald-400" aria-hidden="true" />
               Save
             </button>
           )}
@@ -307,22 +333,30 @@ export function MyQRView({
             <button
               type="button"
               onClick={() => setConfirmReset(true)}
-              className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#111118] px-3 text-sm font-medium text-zinc-100 transition-colors hover:border-amber-400/40 hover:bg-[#171722] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 whitespace-nowrap"
+              style={{
+                backgroundColor: 'var(--app-surface)',
+                borderColor: 'var(--app-border)',
+                color: 'var(--app-text)',
+              }}
+              className="flex h-11 items-center justify-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition-colors hover:border-amber-400/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 whitespace-nowrap"
             >
-              <RefreshCw className="h-4 w-4 text-amber-400" aria-hidden="true" />
+              <RefreshCw className="h-4 w-4 text-amber-500 dark:text-amber-400" aria-hidden="true" />
               New QR
             </button>
           )}
         </div>
 
         {confirmReset && (
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-sm">
-            <span className="text-zinc-300">Replace your current QR code?</span>
+          <div
+            style={{ borderColor: 'var(--app-border)' }}
+            className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-sm"
+          >
+            <span className="text-[var(--app-text)]">Replace your current QR code?</span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setConfirmReset(false)}
-                className="min-h-[38px] rounded-lg px-3 font-medium text-zinc-400 hover:bg-white/10 hover:text-white"
+                className="min-h-[38px] rounded-lg px-3 font-medium text-[var(--app-text-muted)] hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10"
               >
                 Cancel
               </button>

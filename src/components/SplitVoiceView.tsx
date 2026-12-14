@@ -8,7 +8,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type TouchEvent } from 'react';
 import { formatMessageTime, generateMessageId } from '../utils/chatStorage';
 import { getLanguageByCode, isRtlLanguage } from '../utils/languages';
 import { translateText } from '../utils/translator';
@@ -158,6 +158,15 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
   const messagesRef = useRef<SplitMessage[]>(messages);
   const topEndRef = useRef<HTMLDivElement | null>(null);
   const bottomEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Horizontal swipe-back gesture state (from left or right)
+  const [swipeOffsetX, setSwipeOffsetX] = useState(0);
+  const touchSwipeRef = useRef<{
+    startX: number;
+    startY: number;
+    tracking: boolean;
+    lockedAxis: 'x' | 'y' | null;
+  } | null>(null);
 
   topLangRef.current = topLang;
   bottomLangRef.current = bottomLang;
@@ -428,23 +437,23 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
     const errorForSide = voiceError?.side === side ? voiceError.text : null;
 
     const accentBtn = isTop
-      ? 'bg-teal-800/85 hover:bg-teal-700/85 border border-teal-400/20 text-teal-50'
-      : 'bg-violet-800/80 hover:bg-violet-700/80 border border-violet-400/20 text-violet-50';
+      ? 'bg-teal-600 hover:bg-teal-500 border border-teal-500/25 text-white dark:bg-teal-800/85 dark:hover:bg-teal-700/85 dark:text-teal-50'
+      : 'bg-violet-600 hover:bg-violet-500 border border-violet-500/25 text-white dark:bg-violet-800/80 dark:hover:bg-violet-700/80 dark:text-violet-50';
     const bubbleTone = isTop
-      ? 'bg-[#122629] border border-teal-400/20 text-zinc-100'
-      : 'bg-[#1E1629] border border-violet-400/20 text-zinc-100';
+      ? 'bg-teal-500/15 border border-teal-500/25 text-[var(--app-text)] dark:bg-[#122629] dark:border-teal-400/20'
+      : 'bg-violet-500/15 border border-violet-500/25 text-[var(--app-text)] dark:bg-[#1E1629] dark:border-violet-400/20';
     const liveBorder = isTop
-      ? 'border-teal-400/30 bg-teal-950/40'
-      : 'border-violet-400/30 bg-violet-950/40';
+      ? 'border-teal-500/35 bg-teal-500/10 dark:border-teal-400/30 dark:bg-teal-950/40'
+      : 'border-violet-500/35 bg-violet-500/10 dark:border-violet-400/30 dark:bg-violet-950/40';
     const selectBorder = isTop
-      ? 'hover:border-teal-400/35'
-      : 'hover:border-violet-400/35';
-    const halfBg = isTop ? 'bg-[#080B0C]' : 'bg-[#0A080D]';
+      ? 'hover:border-teal-500/45 dark:hover:border-teal-400/35'
+      : 'hover:border-violet-500/45 dark:hover:border-violet-400/35';
 
     return (
       <section
         aria-label={isTop ? 'Opposite person side' : 'Your side'}
-        className={`relative flex min-h-0 flex-1 flex-col ${halfBg} ${
+        style={{ backgroundColor: 'var(--app-bg)' }}
+        className={`relative flex min-h-0 flex-1 flex-col ${
           isTop ? 'rotate-180 [padding-bottom:max(0px,env(safe-area-inset-top))]' : 'pb-safe'
         }`}
       >
@@ -453,10 +462,10 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
           <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col justify-end gap-2">
             {!langOpt ? (
               <div className="my-auto flex flex-col items-center py-4 text-center">
-                <p className="font-display text-base font-semibold text-zinc-100">
+                <p className="font-display text-base font-semibold text-[var(--app-text)]">
                   Select your language
                 </p>
-                <p className="mt-1 max-w-xs text-xs leading-relaxed text-zinc-400">
+                <p className="mt-1 max-w-xs text-xs leading-relaxed text-[var(--app-text-muted)]">
                   Choose from English or 22 Indian languages before speaking.
                 </p>
                 <button
@@ -464,19 +473,25 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
                   onClick={() => setPickingFor(side)}
                   className={`mt-3.5 flex min-h-[44px] items-center gap-2 rounded-2xl px-5 text-sm font-medium transition-colors whitespace-nowrap ${accentBtn}`}
                 >
-                  <Languages className="h-4 w-4 opacity-85" aria-hidden="true" />
+                  <Languages className="h-4 w-4 opacity-90" aria-hidden="true" />
                   Choose language
                 </button>
               </div>
             ) : messages.length === 0 && !isRecording ? (
               <div className="my-auto py-4 text-center">
-                <p className="text-sm font-medium text-zinc-200">
+                <p className="text-sm font-medium text-[var(--app-text)]">
                   Ready in{' '}
-                  <span className={isTop ? 'text-teal-300/85' : 'text-violet-300/85'}>
+                  <span
+                    className={
+                      isTop
+                        ? 'text-teal-600 dark:text-teal-300/85'
+                        : 'text-violet-600 dark:text-violet-300/85'
+                    }
+                  >
                     {langOpt.nativeName}
                   </span>
                 </p>
-                <p className="mt-1 text-xs text-zinc-500">
+                <p className="mt-1 text-xs text-[var(--app-text-muted)]">
                   {otherRecording
                     ? 'Other person is speaking…'
                     : speechSupported
@@ -498,21 +513,28 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
                     className={`flex ${mine ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[84%] rounded-2xl px-3.5 py-2 text-[15px] leading-snug sm:max-w-[74%] ${
+                      style={
                         mine
-                          ? `rounded-br-md ${bubbleTone}`
-                          : 'rounded-bl-md border border-white/[0.08] bg-[#14141A] text-zinc-100'
+                          ? undefined
+                          : {
+                              backgroundColor: 'var(--app-bubble-peer)',
+                              borderColor: 'var(--app-bubble-peer-border)',
+                              color: 'var(--app-text)',
+                            }
+                      }
+                      className={`max-w-[84%] rounded-2xl px-3.5 py-2 text-[15px] leading-snug sm:max-w-[74%] ${
+                        mine ? `rounded-br-md ${bubbleTone}` : 'rounded-bl-md border'
                       }`}
                     >
                       <p
                         dir={rtl ? 'rtl' : 'auto'}
-                        className={`whitespace-pre-wrap break-words ${
+                        className={`font-user-text whitespace-pre-wrap break-words ${
                           translating ? 'opacity-70' : ''
                         }`}
                       >
                         {text}
                       </p>
-                      <div className="mt-1 flex items-center justify-end gap-2 text-[11px] tabular-nums text-zinc-400">
+                      <div className="mt-1 flex items-center justify-end gap-2 text-[11px] tabular-nums text-[var(--app-text-muted)]">
                         {translating && <span>Translating…</span>}
                         <span>{formatMessageTime(msg.ts)}</span>
                         {ttsSupported && !translating && (
@@ -523,9 +545,9 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
                             className={`-mr-1 flex h-6 w-6 items-center justify-center rounded-full transition-colors ${
                               isPlaying
                                 ? isTop
-                                  ? 'bg-teal-500/20 text-teal-300'
-                                  : 'bg-violet-500/20 text-violet-300'
-                                : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-200'
+                                  ? 'bg-teal-500/20 text-teal-600 dark:text-teal-300'
+                                  : 'bg-violet-500/20 text-violet-600 dark:text-violet-300'
+                                : 'text-[var(--app-text-muted)] hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10'
                             }`}
                           >
                             <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -541,9 +563,9 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
             {isRecording && (
               <div className="flex justify-end">
                 <div
-                  className={`max-w-[84%] rounded-2xl rounded-br-md border px-3.5 py-2 text-[15px] leading-snug text-zinc-100 sm:max-w-[74%] ${liveBorder}`}
+                  className={`max-w-[84%] rounded-2xl rounded-br-md border px-3.5 py-2 text-[15px] leading-snug text-[var(--app-text)] sm:max-w-[74%] ${liveBorder}`}
                 >
-                  <p dir={rtl ? 'rtl' : 'auto'} className="whitespace-pre-wrap break-words">
+                  <p dir={rtl ? 'rtl' : 'auto'} className="font-user-text whitespace-pre-wrap break-words">
                     {liveTranscript || 'Listening…'}
                   </p>
                 </div>
@@ -556,13 +578,19 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
 
         {/* Voice Error Hint */}
         {errorForSide && (
-          <p role="alert" className="px-4 pb-1.5 text-center text-xs text-rose-300">
+          <p role="alert" className="px-4 pb-1.5 text-center text-xs text-rose-500 dark:text-rose-300">
             {errorForSide}
           </p>
         )}
 
         {/* Voice-Only Control Bar (No typing box) */}
-        <div className="shrink-0 border-t border-white/[0.08] bg-[#0B0B0F] px-4 py-2.5 sm:px-6">
+        <div
+          style={{
+            backgroundColor: 'var(--app-surface)',
+            borderColor: 'var(--app-border)',
+          }}
+          className="shrink-0 border-t px-4 py-2.5 sm:px-6"
+        >
           <div className="mx-auto flex w-full max-w-2xl items-center justify-between gap-3">
             <button
               type="button"
@@ -570,13 +598,22 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
               aria-label={
                 langOpt ? `Change language from ${langOpt.name}` : 'Select language'
               }
-              className={`flex min-h-[44px] max-w-[160px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#14141B] px-3 text-sm font-medium text-zinc-100 transition-colors hover:bg-[#1B1B24] whitespace-nowrap ${selectBorder}`}
+              style={{
+                backgroundColor: 'var(--app-surface-2)',
+                borderColor: 'var(--app-border)',
+                color: 'var(--app-text)',
+              }}
+              className={`flex min-h-[44px] max-w-[160px] items-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition-colors whitespace-nowrap ${selectBorder}`}
             >
               <span className="truncate">
                 {langOpt ? langOpt.nativeName : 'Language'}
               </span>
               <ChevronDown
-                className={`h-4 w-4 shrink-0 ${isTop ? 'text-teal-300/70' : 'text-violet-300/70'}`}
+                className={`h-4 w-4 shrink-0 ${
+                  isTop
+                    ? 'text-teal-600 dark:text-teal-300/70'
+                    : 'text-violet-600 dark:text-violet-300/70'
+                }`}
                 aria-hidden="true"
               />
             </button>
@@ -587,7 +624,12 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
                   type="button"
                   onClick={() => stopListening(true)}
                   aria-label="Cancel recording"
-                  className="flex h-12 w-12 items-center justify-center rounded-full border border-white/10 bg-[#15151D] text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
+                  style={{
+                    backgroundColor: 'var(--app-surface-2)',
+                    borderColor: 'var(--app-border)',
+                    color: 'var(--app-text)',
+                  }}
+                  className="flex h-12 w-12 items-center justify-center rounded-full border transition-opacity hover:opacity-85"
                 >
                   <X className="h-5 w-5" aria-hidden="true" />
                 </button>
@@ -598,9 +640,9 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
                 disabled={!langOpt || !speechSupported}
                 onClick={() => startListening(side)}
                 aria-label={isRecording ? 'Stop speaking and send' : 'Tap to speak'}
-                className={`flex h-12 min-w-[132px] items-center justify-center gap-2 rounded-full px-5 text-sm font-medium transition-colors active:scale-[0.98] disabled:border-transparent disabled:bg-zinc-800/80 disabled:text-zinc-500 whitespace-nowrap ${
+                className={`flex h-12 min-w-[132px] items-center justify-center gap-2 rounded-full px-5 text-sm font-medium transition-colors active:scale-[0.98] disabled:border-transparent disabled:bg-zinc-400/30 disabled:text-[var(--app-text-muted)] whitespace-nowrap ${
                   isRecording
-                    ? 'border border-rose-400/25 bg-rose-800/85 text-rose-50 hover:bg-rose-700/85'
+                    ? 'bg-rose-600 text-white hover:bg-rose-500'
                     : accentBtn
                 }`}
               >
@@ -623,31 +665,101 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
     );
   };
 
+  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1 || pickingFor) return;
+    const t = e.touches[0];
+    touchSwipeRef.current = {
+      startX: t.clientX,
+      startY: t.clientY,
+      tracking: true,
+      lockedAxis: null,
+    };
+  };
+
+  const handleTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    const st = touchSwipeRef.current;
+    if (!st || !st.tracking || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - st.startX;
+    const dy = t.clientY - st.startY;
+    if (!st.lockedAxis) {
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      st.lockedAxis = Math.abs(dx) > Math.abs(dy) * 1.25 ? 'x' : 'y';
+    }
+    if (st.lockedAxis === 'x') {
+      const clamped = Math.max(-140, Math.min(140, dx));
+      setSwipeOffsetX(clamped);
+    }
+  };
+
+  const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    const st = touchSwipeRef.current;
+    touchSwipeRef.current = null;
+    if (!st || !st.tracking) {
+      setSwipeOffsetX(0);
+      return;
+    }
+    const t = e.changedTouches[0];
+    const dx = t ? t.clientX - st.startX : 0;
+    const dy = t ? t.clientY - st.startY : 0;
+    setSwipeOffsetX(0);
+    if (st.lockedAxis === 'x' && Math.abs(dx) >= 72 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      stopListening(true);
+      onBack();
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-30 flex flex-col bg-[#07070A]">
+    <div
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={() => {
+        touchSwipeRef.current = null;
+        setSwipeOffsetX(0);
+      }}
+      style={{
+        backgroundColor: 'var(--app-bg)',
+        color: 'var(--app-text)',
+        transform: swipeOffsetX ? `translateX(${swipeOffsetX * 0.35}px)` : undefined,
+        transition: swipeOffsetX ? 'none' : 'transform 180ms ease-out',
+      }}
+      className="fixed inset-0 z-30 flex flex-col"
+    >
       {/* Top Half — Rotated 180° to face the person opposite you */}
       {renderHalf('top')}
 
       {/* Center Split Seam with Back & Clear */}
-      <div className="relative z-20 flex h-11 shrink-0 items-center justify-between border-y border-white/10 bg-[#060608] px-3 text-zinc-200 sm:px-6">
+      <div
+        style={{
+          backgroundColor: 'var(--app-header)',
+          borderColor: 'var(--app-border)',
+          color: 'var(--app-text)',
+        }}
+        className="relative z-20 flex h-11 shrink-0 items-center justify-between border-y px-3 sm:px-6"
+      >
         <button
           type="button"
           onClick={() => {
             stopListening(true);
             onBack();
           }}
-          className="flex min-h-[40px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-white/10 hover:text-white whitespace-nowrap"
+          className="flex min-h-[40px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10 whitespace-nowrap"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           Back
         </button>
 
-        <span className="font-display text-xs font-medium tracking-wide text-zinc-400 whitespace-nowrap">
+        <span className="font-display text-xs font-medium tracking-wide text-[var(--app-text-muted)] whitespace-nowrap">
           {topLang && bottomLang ? (
             <>
-              <span className="text-violet-300/80">{getLanguageByCode(bottomLang)?.name}</span>
-              <span className="mx-1.5 text-zinc-600">·</span>
-              <span className="text-teal-300/80">{getLanguageByCode(topLang)?.name}</span>
+              <span className="text-violet-600 dark:text-violet-300/80">
+                {getLanguageByCode(bottomLang)?.name}
+              </span>
+              <span className="mx-1.5 opacity-50">·</span>
+              <span className="text-teal-600 dark:text-teal-300/80">
+                {getLanguageByCode(topLang)?.name}
+              </span>
             </>
           ) : (
             'Split voice'
@@ -660,7 +772,7 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
               <button
                 type="button"
                 onClick={() => setConfirmClear(false)}
-                className="min-h-[36px] rounded-lg px-2 text-xs text-zinc-400 hover:bg-white/10 hover:text-white"
+                className="min-h-[36px] rounded-lg px-2 text-xs text-[var(--app-text-muted)] hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10"
               >
                 Cancel
               </button>
@@ -670,7 +782,7 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
                   setMessages([]);
                   setConfirmClear(false);
                 }}
-                className="min-h-[36px] rounded-lg bg-rose-800/90 px-2.5 text-xs font-medium text-rose-50 hover:bg-rose-700"
+                className="min-h-[36px] rounded-lg bg-rose-600 px-2.5 text-xs font-medium text-white hover:bg-rose-500"
               >
                 Clear
               </button>
@@ -680,7 +792,7 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
               type="button"
               onClick={() => setConfirmClear(true)}
               aria-label="Clear conversation"
-              className="flex min-h-[40px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-zinc-400 transition-colors hover:bg-white/10 hover:text-zinc-100 whitespace-nowrap"
+              className="flex min-h-[40px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-[var(--app-text-muted)] transition-colors hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10 whitespace-nowrap"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               Clear
@@ -700,7 +812,7 @@ export function SplitVoiceView({ initialBottomLang, onBack }: SplitVoiceViewProp
           role="dialog"
           aria-modal="true"
           onClick={() => setPickingFor(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}

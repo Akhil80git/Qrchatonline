@@ -84,6 +84,18 @@ export type NodeStatus = 'initializing' | 'ready' | 'offline' | 'error';
 
 export type AppTab = 'qr' | 'scan' | 'chats' | 'online';
 
+export type ThemeMode = 'dark' | 'light';
+
+export type BgPresetId = 'obsidian' | 'twilight' | 'ocean' | 'emerald' | 'rose' | 'amber';
+
+export type FontPresetId = 'sans' | 'cursive' | 'handwritten' | 'serif' | 'rounded' | 'mono';
+
+export interface AppearanceSettings {
+  theme: ThemeMode;
+  bgPreset: BgPresetId;
+  fontPreset: FontPresetId;
+}
+
 export interface GossipUserRecord {
   username: string;
   displayName: string;

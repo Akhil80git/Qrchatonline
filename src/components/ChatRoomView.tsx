@@ -27,6 +27,8 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
+  type MutableRefObject,
+  type TouchEvent,
 } from 'react';
 import type { ChatThread, PeerConnectionState } from '../types';
 import { formatMessageTime, getAvatarGradient, getInitials } from '../utils/chatStorage';
@@ -42,6 +44,7 @@ interface ChatRoomViewProps {
   isInstalled: boolean;
   isGuestLocked: boolean;
   autoSaveImages: boolean;
+  innerBackRef?: MutableRefObject<(() => boolean) | null>;
   onToggleAutoSaveImages: (enabled: boolean) => void;
   onSelectLanguage: (code: string) => void;
   onRetryTranslate: (messageId: string) => void;
@@ -66,6 +69,7 @@ export function ChatRoomView({
   isInstalled,
   isGuestLocked,
   autoSaveImages,
+  innerBackRef,
   onToggleAutoSaveImages,
   onSelectLanguage,
   onRetryTranslate,
@@ -91,12 +95,18 @@ export function ChatRoomView({
   const [showLangModal, setShowLangModal] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'clear' | 'leave' | null>(null);
   const [slowConnect, setSlowConnect] = useState(false);
+  const [swipeOffsetX, setSwipeOffsetX] = useState(0);
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const swipeRef = useRef<{
+    startX: number;
+    startY: number;
+    mode: 'pending' | 'horizontal' | 'vertical';
+  } | null>(null);
 
   const isConnected = connectionState === 'connected';
   const isConnecting = connectionState === 'connecting' || connectionState === 'idle';
@@ -182,6 +192,83 @@ export function ChatRoomView({
       if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
     };
   }, []);
+
+  // Let mobile hardware Back close inner chat overlays/menus before leaving the chat room.
+  useEffect(() => {
+    if (!innerBackRef) return;
+    innerBackRef.current = () => {
+      if (lightboxId) {
+        setLightboxId(null);
+        return true;
+      }
+      if (confirmAction) {
+        setConfirmAction(null);
+        return true;
+      }
+      if (showLangModal) {
+        setShowLangModal(false);
+        return true;
+      }
+      if (menuOpen) {
+        setMenuOpen(false);
+        return true;
+      }
+      if (selectedMsgId) {
+        setSelectedMsgId(null);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      innerBackRef.current = null;
+    };
+  }, [innerBackRef, lightboxId, confirmAction, showLangModal, menuOpen, selectedMsgId]);
+
+  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (isGuestLocked || lightboxMsg || showLangModal || confirmAction) return;
+    if (e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target && target.closest('textarea, input, [role="menu"]')) return;
+    const t = e.touches[0];
+    swipeRef.current = { startX: t.clientX, startY: t.clientY, mode: 'pending' };
+  };
+
+  const handleTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    const s = swipeRef.current;
+    if (!s || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - s.startX;
+    const dy = t.clientY - s.startY;
+    if (s.mode === 'pending') {
+      if (Math.abs(dy) > 14 && Math.abs(dy) >= Math.abs(dx)) {
+        s.mode = 'vertical';
+        return;
+      }
+      if (Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+        s.mode = 'horizontal';
+      }
+    }
+    if (s.mode === 'horizontal') {
+      const clamped = Math.max(-130, Math.min(130, dx * 0.65));
+      setSwipeOffsetX(clamped);
+    }
+  };
+
+  const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    const s = swipeRef.current;
+    swipeRef.current = null;
+    if (!s) {
+      setSwipeOffsetX(0);
+      return;
+    }
+    const t = e.changedTouches[0];
+    const dx = t ? t.clientX - s.startX : 0;
+    const shouldBack = s.mode === 'horizontal' && Math.abs(dx) >= 72;
+    setSwipeOffsetX(0);
+    if (shouldBack) {
+      onBack();
+    }
+  };
 
   const handleLanguagePick = (code: string) => {
     onSelectLanguage(code);
@@ -322,10 +409,29 @@ export function ChatRoomView({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className="fixed inset-0 z-30 flex flex-col bg-[#07070A] text-[#F4F4F6]"
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={() => {
+        swipeRef.current = null;
+        setSwipeOffsetX(0);
+      }}
+      style={{
+        backgroundColor: 'var(--app-bg)',
+        color: 'var(--app-text)',
+        transform: swipeOffsetX ? `translateX(${swipeOffsetX}px)` : undefined,
+        transition: swipeOffsetX ? 'none' : 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)',
+      }}
+      className="fixed inset-0 z-30 flex flex-col"
     >
-      {/* Compact Top Bar */}
-      <header className="pt-safe shrink-0 border-b border-white/10 bg-[#0B0B10]/95 backdrop-blur-md">
+      {/* Compact Top Bar — explicit z-50 above main message list so 3-dot dropdown always stays in front */}
+      <header
+        style={{
+          backgroundColor: 'var(--app-header)',
+          borderColor: 'var(--app-border)',
+        }}
+        className="pt-safe relative z-50 shrink-0 border-b backdrop-blur-md"
+      >
         <div className="mx-auto flex h-14 w-full max-w-3xl items-center justify-between gap-2 px-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             {!isGuestLocked && (
@@ -333,14 +439,14 @@ export function ChatRoomView({
                 type="button"
                 onClick={onBack}
                 aria-label="Back"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-zinc-300 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[var(--app-text-muted)] transition-colors hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50"
               >
                 <ArrowLeft className="h-5 w-5" aria-hidden="true" />
               </button>
             )}
 
             <div
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-gradient-to-br text-xs font-semibold text-zinc-100 ${getAvatarGradient(
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/15 bg-gradient-to-br text-xs font-semibold text-white ${getAvatarGradient(
                 thread.peerId
               )} ${isGuestLocked ? 'ml-1.5' : ''}`}
             >
@@ -348,18 +454,18 @@ export function ChatRoomView({
             </div>
 
             <div className="min-w-0">
-              <p className="truncate text-[15px] font-semibold leading-tight text-zinc-100">
+              <p className="truncate text-[15px] font-semibold leading-tight">
                 {thread.peerName}
               </p>
-              <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-zinc-400">
+              <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--app-text-muted)]">
                 <span
                   aria-hidden="true"
                   className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
                     isConnected
-                      ? 'bg-emerald-400/75'
+                      ? 'bg-emerald-500'
                       : isConnecting
-                        ? 'bg-amber-300/70'
-                        : 'bg-zinc-500'
+                        ? 'bg-amber-400'
+                        : 'bg-zinc-400'
                   }`}
                 />
                 <span className="truncate">{subtitle}</span>
@@ -373,9 +479,13 @@ export function ChatRoomView({
                 type="button"
                 onClick={() => setShowLangModal(true)}
                 aria-label={`Change language, currently ${myLangOption.name}`}
-                className="flex min-h-[40px] max-w-[120px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#14141A] px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-violet-400/30 hover:bg-[#1A1A22] whitespace-nowrap"
+                style={{
+                  backgroundColor: 'var(--app-surface-2)',
+                  borderColor: 'var(--app-border)',
+                }}
+                className="flex min-h-[40px] max-w-[120px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-opacity hover:opacity-90 whitespace-nowrap"
               >
-                <Languages className="h-3.5 w-3.5 shrink-0 text-violet-300/80" aria-hidden="true" />
+                <Languages className="h-3.5 w-3.5 shrink-0 text-violet-500 dark:text-violet-300" aria-hidden="true" />
                 <span className="truncate">{myLangOption.nativeName}</span>
               </button>
             )}
@@ -385,22 +495,26 @@ export function ChatRoomView({
                 type="button"
                 onClick={onRequestInstall}
                 aria-label="Install app"
-                className={`min-h-[40px] items-center gap-1.5 rounded-xl border border-violet-400/20 bg-[#1F182B] px-3 text-xs font-medium text-violet-100 transition-colors hover:bg-[#271F36] whitespace-nowrap ${
+                style={{
+                  backgroundColor: 'var(--app-bubble-me)',
+                  borderColor: 'var(--app-bubble-me-border)',
+                }}
+                className={`min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-opacity hover:opacity-90 whitespace-nowrap ${
                   myLangOption ? 'hidden sm:flex' : 'flex'
                 }`}
               >
-                <Download className="h-3.5 w-3.5 text-violet-300/80" aria-hidden="true" />
+                <Download className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" aria-hidden="true" />
                 Save app
               </button>
             )}
 
-            <div ref={menuRef} className="relative">
+            <div ref={menuRef} className="relative z-50">
               <button
                 type="button"
                 onClick={() => setMenuOpen((o) => !o)}
                 aria-label="Chat options"
                 aria-expanded={menuOpen}
-                className="flex h-11 w-11 items-center justify-center rounded-xl text-zinc-300 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50"
+                className="flex h-11 w-11 items-center justify-center rounded-xl text-[var(--app-text-muted)] transition-colors hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50"
               >
                 <MoreVertical className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -408,7 +522,12 @@ export function ChatRoomView({
               {menuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 top-12 z-40 w-56 overflow-hidden rounded-2xl border border-white/15 bg-[#12121B] py-1.5 shadow-2xl shadow-black/60"
+                  style={{
+                    backgroundColor: 'var(--app-surface)',
+                    borderColor: 'var(--app-border)',
+                    color: 'var(--app-text)',
+                  }}
+                  className="absolute right-0 top-12 z-[60] w-56 overflow-hidden rounded-2xl border py-1.5 shadow-2xl shadow-black/40"
                 >
                   {myLangOption && (
                     <button
@@ -418,9 +537,9 @@ export function ChatRoomView({
                         setMenuOpen(false);
                         setShowLangModal(true);
                       }}
-                      className="flex min-h-[44px] w-full items-center gap-2.5 px-4 text-left text-sm text-zinc-100 hover:bg-white/[0.06]"
+                      className="flex min-h-[44px] w-full items-center gap-2.5 px-4 text-left text-sm hover:bg-black/5 dark:hover:bg-white/[0.06]"
                     >
-                      <Languages className="h-4 w-4 text-zinc-400" aria-hidden="true" />
+                      <Languages className="h-4 w-4 text-[var(--app-text-muted)]" aria-hidden="true" />
                       Language ({myLangOption.name})
                     </button>
                   )}
@@ -432,15 +551,17 @@ export function ChatRoomView({
                       onToggleAutoSaveImages(!autoSaveImages);
                       setMenuOpen(false);
                     }}
-                    className="flex min-h-[44px] w-full items-center justify-between gap-2.5 px-4 text-left text-sm text-zinc-200 hover:bg-white/[0.06]"
+                    className="flex min-h-[44px] w-full items-center justify-between gap-2.5 px-4 text-left text-sm hover:bg-black/5 dark:hover:bg-white/[0.06]"
                   >
                     <span className="flex items-center gap-2.5">
-                      <Download className="h-4 w-4 text-zinc-400" aria-hidden="true" />
+                      <Download className="h-4 w-4 text-[var(--app-text-muted)]" aria-hidden="true" />
                       Auto-save photos
                     </span>
                     <span
                       className={`text-xs font-medium ${
-                        autoSaveImages ? 'text-teal-300/90' : 'text-zinc-500'
+                        autoSaveImages
+                          ? 'text-teal-600 dark:text-teal-300'
+                          : 'text-[var(--app-text-muted)]'
                       }`}
                     >
                       {autoSaveImages ? 'On' : 'Off'}
@@ -455,9 +576,9 @@ export function ChatRoomView({
                         setMenuOpen(false);
                         onReconnect();
                       }}
-                      className="flex min-h-[44px] w-full items-center gap-2.5 px-4 text-left text-sm text-zinc-200 hover:bg-white/[0.06]"
+                      className="flex min-h-[44px] w-full items-center gap-2.5 px-4 text-left text-sm hover:bg-black/5 dark:hover:bg-white/[0.06]"
                     >
-                      <RefreshCw className="h-4 w-4 text-zinc-400" aria-hidden="true" />
+                      <RefreshCw className="h-4 w-4 text-[var(--app-text-muted)]" aria-hidden="true" />
                       Reconnect
                     </button>
                   )}
@@ -470,9 +591,9 @@ export function ChatRoomView({
                         setMenuOpen(false);
                         setConfirmAction('clear');
                       }}
-                      className="flex min-h-[44px] w-full items-center gap-2.5 px-4 text-left text-sm text-zinc-200 hover:bg-white/[0.06]"
+                      className="flex min-h-[44px] w-full items-center gap-2.5 px-4 text-left text-sm hover:bg-black/5 dark:hover:bg-white/[0.06]"
                     >
-                      <Trash2 className="h-4 w-4 text-zinc-400" aria-hidden="true" />
+                      <Trash2 className="h-4 w-4 text-[var(--app-text-muted)]" aria-hidden="true" />
                       Clear chat
                     </button>
                   )}
@@ -485,9 +606,9 @@ export function ChatRoomView({
                         setMenuOpen(false);
                         onRequestInstall();
                       }}
-                      className="flex min-h-[44px] w-full items-center gap-2.5 px-4 text-left text-sm text-zinc-200 hover:bg-white/[0.06]"
+                      className="flex min-h-[44px] w-full items-center gap-2.5 px-4 text-left text-sm hover:bg-black/5 dark:hover:bg-white/[0.06]"
                     >
-                      <Download className="h-4 w-4 text-zinc-400" aria-hidden="true" />
+                      <Download className="h-4 w-4 text-[var(--app-text-muted)]" aria-hidden="true" />
                       Install to save history
                     </button>
                   )}
@@ -499,7 +620,7 @@ export function ChatRoomView({
                       setMenuOpen(false);
                       setConfirmAction('leave');
                     }}
-                    className="flex min-h-[44px] w-full items-center gap-2.5 px-4 text-left text-sm text-rose-300/90 hover:bg-rose-500/10"
+                    className="flex min-h-[44px] w-full items-center gap-2.5 px-4 text-left text-sm text-rose-600 hover:bg-rose-500/10 dark:text-rose-300"
                   >
                     <LogOut className="h-4 w-4" aria-hidden="true" />
                     {isGuestLocked ? 'Leave & erase' : 'Delete chat'}
@@ -516,7 +637,7 @@ export function ChatRoomView({
         onClick={() => {
           if (selectedMsgId) setSelectedMsgId(null);
         }}
-        className="flex-1 overflow-y-auto px-4 py-5 sm:px-6"
+        className="relative z-10 flex-1 overflow-y-auto px-4 py-5 sm:px-6"
       >
         {needsLanguage ? (
           <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center py-4">
@@ -537,14 +658,14 @@ export function ChatRoomView({
           <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-end gap-2.5">
             {thread.messages.length === 0 ? (
               <div className="my-auto py-12 text-center">
-                <p className="text-sm font-medium text-white">
+                <p className="text-sm font-medium">
                   {isConnected
                     ? `Connected directly with ${thread.peerName}`
                     : isConnecting
                       ? `Connecting to ${thread.peerName}…`
                       : `${thread.peerName} is offline`}
                 </p>
-                <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-zinc-400">
+                <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-[var(--app-text-muted)]">
                   {!isConnected && !isConnecting
                     ? `Send messages or photos now—they’ll deliver automatically as soon as ${thread.peerName} comes online.`
                     : errorHint ||
@@ -554,16 +675,20 @@ export function ChatRoomView({
                   <button
                     type="button"
                     onClick={onReconnect}
-                    className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-white/15 bg-[#12121B] px-4 text-sm font-medium text-white transition-colors hover:bg-[#1A1A26]"
+                    style={{
+                      backgroundColor: 'var(--app-surface)',
+                      borderColor: 'var(--app-border)',
+                    }}
+                    className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 text-sm font-medium transition-opacity hover:opacity-90"
                   >
-                    <RefreshCw className="h-4 w-4 text-zinc-300" aria-hidden="true" />
+                    <RefreshCw className="h-4 w-4 text-[var(--app-text-muted)]" aria-hidden="true" />
                     Retry connection
                   </button>
                 )}
               </div>
             ) : (
               <>
-                <p className="mb-4 text-center text-xs text-zinc-500">
+                <p className="mb-4 text-center text-xs text-[var(--app-text-muted)]">
                   Showing chat in {myLangOption.name} ·{' '}
                   {isInstalled ? 'Saved on this device' : 'Disappears on exit'} · Tap a message for
                   options
@@ -587,11 +712,13 @@ export function ChatRoomView({
                         className={`flex ${mine ? 'justify-end' : 'justify-start'}`}
                       >
                         <div
+                          style={{
+                            backgroundColor: mine ? 'var(--app-bubble-me)' : 'var(--app-bubble-peer)',
+                            borderColor: mine ? 'var(--app-bubble-me-border)' : 'var(--app-bubble-peer-border)',
+                          }}
                           className={`group w-[72%] max-w-[276px] overflow-hidden rounded-2xl border sm:max-w-[300px] ${
-                            mine
-                              ? 'rounded-br-md border-violet-400/20 bg-[#1B1524]'
-                              : 'rounded-bl-md border-white/[0.08] bg-[#14141A]'
-                          } ${isSelected ? 'ring-2 ring-violet-300/45 ring-offset-2 ring-offset-[#07070A]' : ''}`}
+                            mine ? 'rounded-br-md' : 'rounded-bl-md'
+                          } ${isSelected ? 'ring-2 ring-violet-400/60 ring-offset-2' : ''}`}
                         >
                           <button
                             type="button"
@@ -599,8 +726,8 @@ export function ChatRoomView({
                               e.stopPropagation();
                               setLightboxId(msg.id);
                             }}
-                            style={{ aspectRatio }}
-                            className="relative block max-h-[290px] w-full overflow-hidden bg-[#0B0B10] text-left focus-visible:outline-none"
+                            style={{ aspectRatio, backgroundColor: 'var(--app-surface-2)' }}
+                            className="relative block max-h-[290px] w-full overflow-hidden text-left focus-visible:outline-none"
                           >
                             {imgSrc ? (
                               <img
@@ -631,7 +758,7 @@ export function ChatRoomView({
                             )}
                           </button>
 
-                          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] tabular-nums text-zinc-400">
+                          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] tabular-nums text-[var(--app-text-muted)]">
                             <div className="flex items-center gap-1">
                               {!mine && !msg.transferring && !msg.transferFailed && (
                                 <button
@@ -643,8 +770,8 @@ export function ChatRoomView({
                                   }}
                                   className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition-colors ${
                                     msg.savedToDevice
-                                      ? 'bg-white/[0.05] text-teal-300/85 hover:bg-white/[0.09]'
-                                      : 'bg-violet-800/45 text-violet-100 hover:bg-violet-700/55'
+                                      ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                                      : 'bg-violet-600/20 text-violet-800 hover:bg-violet-600/30 dark:text-violet-100'
                                   }`}
                                 >
                                   {isSaving ? (
@@ -665,7 +792,7 @@ export function ChatRoomView({
                                   setSelectedMsgId(isSelected ? null : msg.id);
                                 }}
                                 aria-label="Photo options"
-                                className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/10 hover:text-zinc-100"
+                                className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--app-text-muted)] transition-colors hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10"
                               >
                                 <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
@@ -681,7 +808,7 @@ export function ChatRoomView({
                               )}
                               {mine && msg.status === 'delivered' && (
                                 <CheckCheck
-                                  className="h-3.5 w-3.5 text-teal-300/80"
+                                  className="h-3.5 w-3.5 text-teal-500 dark:text-teal-300"
                                   aria-label="Delivered"
                                 />
                               )}
@@ -708,21 +835,24 @@ export function ChatRoomView({
                           e.stopPropagation();
                           setSelectedMsgId(isSelected ? null : msg.id);
                         }}
-                        className={`group max-w-[82%] rounded-2xl px-4 py-2.5 text-left text-[15px] leading-relaxed transition-transform active:scale-[0.99] sm:max-w-[70%] ${
-                          mine
-                            ? 'rounded-br-md border border-violet-400/20 bg-[#1F182B] text-zinc-100'
-                            : 'rounded-bl-md border border-white/[0.08] bg-[#14141A] text-zinc-100'
-                        } ${isSelected ? 'ring-2 ring-violet-300/45 ring-offset-2 ring-offset-[#07070A]' : ''}`}
+                        style={{
+                          backgroundColor: mine ? 'var(--app-bubble-me)' : 'var(--app-bubble-peer)',
+                          borderColor: mine ? 'var(--app-bubble-me-border)' : 'var(--app-bubble-peer-border)',
+                          color: 'var(--app-text)',
+                        }}
+                        className={`group max-w-[82%] rounded-2xl border px-4 py-2.5 text-left text-[15px] leading-relaxed transition-transform active:scale-[0.99] sm:max-w-[70%] ${
+                          mine ? 'rounded-br-md' : 'rounded-bl-md'
+                        } ${isSelected ? 'ring-2 ring-violet-400/60 ring-offset-2' : ''}`}
                       >
                         <span
                           dir={dir}
-                          className={`block whitespace-pre-wrap break-words ${
+                          className={`font-user-text block whitespace-pre-wrap break-words ${
                             msg.translating ? 'opacity-75' : ''
                           }`}
                         >
                           {displayed}
                         </span>
-                        <span className="mt-1 flex items-center justify-end gap-1.5 text-[11px] tabular-nums text-zinc-400">
+                        <span className="mt-1 flex items-center justify-end gap-1.5 text-[11px] tabular-nums text-[var(--app-text-muted)]">
                           {msg.translating && <span>Translating…</span>}
                           {!msg.translating && (showingOriginal || msg.translationFailed) && (
                             <span>Original</span>
@@ -735,7 +865,7 @@ export function ChatRoomView({
                             <Check className="h-3.5 w-3.5" aria-label="Sent" />
                           )}
                           {mine && msg.status === 'delivered' && (
-                            <CheckCheck className="h-3.5 w-3.5 text-teal-300/80" aria-label="Delivered" />
+                            <CheckCheck className="h-3.5 w-3.5 text-teal-500 dark:text-teal-300" aria-label="Delivered" />
                           )}
                         </span>
                       </button>
@@ -744,12 +874,12 @@ export function ChatRoomView({
                 })}
 
                 {(connectionState === 'disconnected' || connectionState === 'error') && (
-                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs text-zinc-400">
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs text-[var(--app-text-muted)]">
                     <span>{errorHint || 'Peer disconnected.'}</span>
                     <button
                       type="button"
                       onClick={onReconnect}
-                      className="font-medium text-violet-300/85 underline underline-offset-2 hover:text-violet-200"
+                      className="font-medium text-violet-600 underline underline-offset-2 hover:text-violet-500 dark:text-violet-300/85 dark:hover:text-violet-200"
                     >
                       Reconnect
                     </button>
@@ -764,18 +894,30 @@ export function ChatRoomView({
 
       {/* Drag & Drop Photo Overlay */}
       {isDraggingFiles && !needsLanguage && (
-        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-[#07070A]/85 backdrop-blur-sm">
-          <div className="flex flex-col items-center gap-2 rounded-3xl border border-dashed border-violet-400/40 bg-[#12121A] px-8 py-6 text-center">
-            <ImagePlus className="h-8 w-8 text-violet-300/85" aria-hidden="true" />
-            <p className="text-sm font-medium text-zinc-100">Drop photos to send</p>
-            <p className="text-xs text-zinc-400">Select as many images as you want</p>
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-black/55 backdrop-blur-sm">
+          <div
+            style={{
+              backgroundColor: 'var(--app-surface)',
+              color: 'var(--app-text)',
+            }}
+            className="flex flex-col items-center gap-2 rounded-3xl border border-dashed border-violet-400/50 px-8 py-6 text-center shadow-2xl"
+          >
+            <ImagePlus className="h-8 w-8 text-violet-600 dark:text-violet-300/85" aria-hidden="true" />
+            <p className="text-sm font-medium">Drop photos to send</p>
+            <p className="text-xs text-[var(--app-text-muted)]">Select as many images as you want</p>
           </div>
         </div>
       )}
 
       {/* Selected Message Action Bar */}
       {selectedMsg && !needsLanguage && (
-        <div className="shrink-0 border-t border-white/10 bg-[#0E0E15] px-4 py-2.5 sm:px-6">
+        <div
+          style={{
+            backgroundColor: 'var(--app-surface)',
+            borderColor: 'var(--app-border)',
+          }}
+          className="relative z-30 shrink-0 border-t px-4 py-2.5 sm:px-6"
+        >
           <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               {selectedMsg.kind === 'image' ? (
@@ -785,9 +927,13 @@ export function ChatRoomView({
                     void handleTriggerSaveImage(selectedMsg.id);
                     setSelectedMsgId(null);
                   }}
-                  className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-violet-400/20 bg-[#1F182B] px-3 text-xs font-medium text-violet-100 hover:bg-[#271F36] whitespace-nowrap"
+                  style={{
+                    backgroundColor: 'var(--app-bubble-me)',
+                    borderColor: 'var(--app-bubble-me-border)',
+                  }}
+                  className="flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium hover:opacity-90 whitespace-nowrap"
                 >
-                  <Download className="h-3.5 w-3.5 text-violet-300/80" aria-hidden="true" />
+                  <Download className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" aria-hidden="true" />
                   Save to gallery
                 </button>
               ) : (
@@ -801,9 +947,13 @@ export function ChatRoomView({
                           [selectedMsg.id]: !prev[selectedMsg.id],
                         }))
                       }
-                      className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-violet-400/20 bg-[#1F182B] px-3 text-xs font-medium text-violet-100 hover:bg-[#271F36] whitespace-nowrap"
+                      style={{
+                        backgroundColor: 'var(--app-bubble-me)',
+                        borderColor: 'var(--app-bubble-me-border)',
+                      }}
+                      className="flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium hover:opacity-90 whitespace-nowrap"
                     >
-                      <Languages className="h-3.5 w-3.5 text-violet-300/80" aria-hidden="true" />
+                      <Languages className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" aria-hidden="true" />
                       {selectedShowingOriginal ? 'Show translated' : 'Show original'}
                     </button>
                   )}
@@ -815,9 +965,9 @@ export function ChatRoomView({
                         onRetryTranslate(selectedMsg.id);
                         setSelectedMsgId(null);
                       }}
-                      className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-400/20 bg-amber-900/30 px-3 text-xs font-medium text-amber-100 hover:bg-amber-900/45 whitespace-nowrap"
+                      className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/15 px-3 text-xs font-medium text-amber-800 hover:bg-amber-500/25 dark:text-amber-100 whitespace-nowrap"
                     >
-                      <RotateCcw className="h-3.5 w-3.5 text-amber-300/80" aria-hidden="true" />
+                      <RotateCcw className="h-3.5 w-3.5 text-amber-600 dark:text-amber-300" aria-hidden="true" />
                       Retry translate
                     </button>
                   )}
@@ -830,16 +980,20 @@ export function ChatRoomView({
                         selectedShowingOriginal ? selectedRaw : selectedMsg.text
                       )
                     }
-                    className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#17171E] px-3 text-xs font-medium text-zinc-200 hover:bg-[#20202A] whitespace-nowrap"
+                    style={{
+                      backgroundColor: 'var(--app-surface-2)',
+                      borderColor: 'var(--app-border)',
+                    }}
+                    className="flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium hover:opacity-90 whitespace-nowrap"
                   >
                     {copiedId === selectedMsg.id ? (
                       <>
-                        <Check className="h-3.5 w-3.5 text-emerald-300/85" aria-hidden="true" />
+                        <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
                         Copied
                       </>
                     ) : (
                       <>
-                        <Copy className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                        <Copy className="h-3.5 w-3.5 text-[var(--app-text-muted)]" aria-hidden="true" />
                         Copy
                       </>
                     )}
@@ -853,7 +1007,7 @@ export function ChatRoomView({
                   onDeleteMessage(selectedMsg.id, false);
                   setSelectedMsgId(null);
                 }}
-                className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-400/20 bg-rose-950/60 px-3 text-xs font-medium text-rose-200 hover:bg-rose-900/60 whitespace-nowrap"
+                className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 text-xs font-medium text-rose-700 hover:bg-rose-500/25 dark:text-rose-200 whitespace-nowrap"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 Delete for me
@@ -866,7 +1020,7 @@ export function ChatRoomView({
                     onDeleteMessage(selectedMsg.id, true);
                     setSelectedMsgId(null);
                   }}
-                  className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-400/25 bg-rose-900/80 px-3 text-xs font-medium text-rose-50 hover:bg-rose-800/80 whitespace-nowrap"
+                  className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-rose-600 px-3 text-xs font-medium text-white hover:bg-rose-500 whitespace-nowrap"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   Delete for both
@@ -878,7 +1032,7 @@ export function ChatRoomView({
               type="button"
               onClick={() => setSelectedMsgId(null)}
               aria-label="Cancel selection"
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-zinc-400 hover:bg-white/10 hover:text-white"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--app-text-muted)] hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -887,7 +1041,13 @@ export function ChatRoomView({
       )}
 
       {/* Bottom Message Composer (locked until user picks a language) */}
-      <footer className="pb-safe shrink-0 border-t border-white/10 bg-[#0B0B10]">
+      <footer
+        style={{
+          backgroundColor: 'var(--app-header)',
+          borderColor: 'var(--app-border)',
+        }}
+        className="pb-safe relative z-20 shrink-0 border-t backdrop-blur-md"
+      >
         <input
           ref={fileInputRef}
           type="file"
@@ -906,7 +1066,12 @@ export function ChatRoomView({
             onClick={() => fileInputRef.current?.click()}
             aria-label="Send photos"
             title="Send photos"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/12 bg-[#14141A] text-zinc-300 transition-colors hover:border-violet-400/35 hover:bg-[#1B1B24] hover:text-white active:scale-95 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50"
+            style={{
+              backgroundColor: 'var(--app-surface-2)',
+              borderColor: 'var(--app-border)',
+              color: 'var(--app-text)',
+            }}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border transition-colors hover:border-violet-400/50 active:scale-95 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50"
           >
             <ImagePlus className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -924,14 +1089,19 @@ export function ChatRoomView({
                 ? 'Choose your language above to chat…'
                 : `Write or send photos (${myLangOption.name})…`
             }
-            className="max-h-28 min-h-[44px] flex-1 resize-none rounded-2xl border border-white/12 bg-[#14141A] px-4 py-2.5 text-[15px] leading-snug text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-violet-400/40 focus:ring-2 focus:ring-violet-400/15 disabled:cursor-not-allowed disabled:opacity-50"
+            style={{
+              backgroundColor: 'var(--app-surface-2)',
+              borderColor: 'var(--app-border)',
+              color: 'var(--app-text)',
+            }}
+            className="font-user-text max-h-28 min-h-[44px] flex-1 resize-none rounded-2xl border px-4 py-2.5 text-[15px] leading-snug placeholder:text-[var(--app-text-muted)]/75 outline-none focus:border-violet-400/50 focus:ring-2 focus:ring-violet-400/15 disabled:cursor-not-allowed disabled:opacity-50"
           />
           <button
             type="button"
             onClick={handleSend}
             disabled={needsLanguage || !draft.trim()}
             aria-label="Send message"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-violet-400/25 bg-violet-800/80 text-violet-50 transition-colors hover:bg-violet-700/80 active:scale-95 disabled:border-white/5 disabled:bg-zinc-800/90 disabled:text-zinc-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white transition-colors hover:bg-violet-500 active:scale-95 disabled:bg-zinc-400/30 disabled:text-[var(--app-text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50"
           >
             <ArrowUp className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -943,7 +1113,7 @@ export function ChatRoomView({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex flex-col bg-[#050507]/95 backdrop-blur-md"
+          className="fixed inset-0 z-[80] flex flex-col bg-[#050507]/95 text-zinc-100 backdrop-blur-md"
           onClick={() => setLightboxId(null)}
         >
           <div
@@ -1043,7 +1213,7 @@ export function ChatRoomView({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-4 backdrop-blur-sm sm:items-center"
+          className="fixed inset-0 z-[80] flex items-end justify-center bg-black/60 p-4 backdrop-blur-sm sm:items-center"
           onClick={() => setShowLangModal(false)}
         >
           <div className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
@@ -1062,21 +1232,26 @@ export function ChatRoomView({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-4 backdrop-blur-sm sm:items-center"
+          className="fixed inset-0 z-[80] flex items-end justify-center bg-black/60 p-4 backdrop-blur-sm sm:items-center"
           onClick={() => setConfirmAction(null)}
         >
           <div
-            className="w-full max-w-sm rounded-3xl border border-white/15 bg-[#0F0F16] p-6 shadow-2xl"
+            style={{
+              backgroundColor: 'var(--app-surface)',
+              borderColor: 'var(--app-border)',
+              color: 'var(--app-text)',
+            }}
+            className="w-full max-w-sm rounded-3xl border p-6 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <h2 className="font-display text-lg font-semibold text-white">
+            <h2 className="font-display text-lg font-semibold">
               {confirmAction === 'clear'
                 ? 'Clear messages?'
                 : isGuestLocked
                   ? 'Leave and erase chat?'
                   : 'Delete this chat?'}
             </h2>
-            <p className="mt-1.5 text-sm leading-relaxed text-zinc-400">
+            <p className="mt-1.5 text-sm leading-relaxed text-[var(--app-text-muted)]">
               {confirmAction === 'clear'
                 ? 'Remove all messages currently shown in this conversation.'
                 : 'This closes the direct connection and removes all messages from this device.'}
@@ -1092,7 +1267,7 @@ export function ChatRoomView({
                         onClearMessages(true);
                         setConfirmAction(null);
                       }}
-                      className="min-h-[44px] w-full rounded-xl border border-rose-400/25 bg-rose-900/80 px-4 text-sm font-medium text-rose-50 hover:bg-rose-800/80"
+                      className="min-h-[44px] w-full rounded-xl bg-rose-600 px-4 text-sm font-medium text-white hover:bg-rose-500"
                     >
                       Clear for both
                     </button>
@@ -1103,7 +1278,12 @@ export function ChatRoomView({
                       onClearMessages(false);
                       setConfirmAction(null);
                     }}
-                    className="min-h-[44px] w-full rounded-xl bg-white/10 px-4 text-sm font-medium text-zinc-100 hover:bg-white/15"
+                    style={{
+                      backgroundColor: 'var(--app-surface-2)',
+                      borderColor: 'var(--app-border)',
+                      color: 'var(--app-text)',
+                    }}
+                    className="min-h-[44px] w-full rounded-xl border px-4 text-sm font-medium hover:opacity-90"
                   >
                     Clear for me
                   </button>
@@ -1115,7 +1295,7 @@ export function ChatRoomView({
                     setConfirmAction(null);
                     onLeaveAndErase();
                   }}
-                  className="min-h-[44px] w-full rounded-xl border border-rose-400/25 bg-rose-900/80 px-4 text-sm font-medium text-rose-50 hover:bg-rose-800/80"
+                  className="min-h-[44px] w-full rounded-xl bg-rose-600 px-4 text-sm font-medium text-white hover:bg-rose-500"
                 >
                   {isGuestLocked ? 'Leave & erase' : 'Delete chat'}
                 </button>
@@ -1124,7 +1304,7 @@ export function ChatRoomView({
               <button
                 type="button"
                 onClick={() => setConfirmAction(null)}
-                className="min-h-[44px] w-full rounded-xl px-4 text-sm font-medium text-zinc-400 hover:bg-white/10 hover:text-white"
+                className="min-h-[44px] w-full rounded-xl px-4 text-sm font-medium text-[var(--app-text-muted)] hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10"
               >
                 Cancel
               </button>

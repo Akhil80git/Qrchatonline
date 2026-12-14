@@ -1,10 +1,15 @@
 import {
   Bell,
+  Check,
   CheckCircle2,
   Loader2,
   LogIn,
   LogOut,
+  Moon,
+  Palette,
+  Sun,
   Trash2,
+  Type,
   UserCheck,
   UserPlus,
   X,
@@ -12,13 +17,24 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { UsernameCheckResult } from '../hooks/useUserProfile';
-import type { UserProfile } from '../types';
+import type {
+  AppearanceSettings,
+  BgPresetId,
+  FontPresetId,
+  ThemeMode,
+  UserProfile,
+} from '../types';
 import { getAvatarGradient, getInitials } from '../utils/chatStorage';
+import { BG_PRESETS, FONT_PRESETS } from '../utils/themeSettings';
 import { normalizeUsername } from '../utils/userDirectory';
 
 interface ProfileModalProps {
   currentUser: UserProfile | null;
   localSavedProfiles: UserProfile[];
+  appearance: AppearanceSettings;
+  onChangeTheme: (theme: ThemeMode) => void;
+  onChangeBgPreset: (preset: BgPresetId) => void;
+  onChangeFontPreset: (font: FontPresetId) => void;
   onClose: () => void;
   onCheckUsername: (username: string, excludeCurrent?: boolean) => Promise<UsernameCheckResult>;
   onCreateProfile: (
@@ -37,6 +53,10 @@ interface ProfileModalProps {
 export function ProfileModal({
   currentUser,
   localSavedProfiles,
+  appearance,
+  onChangeTheme,
+  onChangeBgPreset,
+  onChangeFontPreset,
   onClose,
   onCheckUsername,
   onCreateProfile,
@@ -55,8 +75,7 @@ export function ProfileModal({
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(
-    () =>
-      typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+    () => (typeof Notification !== 'undefined' ? Notification.permission : 'unsupported')
   );
 
   useEffect(() => {
@@ -148,16 +167,24 @@ export function ProfileModal({
     }
   };
 
+  const activeFont =
+    FONT_PRESETS.find((f) => f.id === appearance.fontPreset) ?? FONT_PRESETS[0];
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="profile-modal-title"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-4 backdrop-blur-sm sm:items-center"
+      className="fixed inset-0 z-[70] flex items-end justify-center bg-black/60 p-4 backdrop-blur-sm sm:items-center"
       onClick={onClose}
     >
       <div
-        className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-3xl border border-white/15 bg-[#0F0F16] p-6 shadow-2xl"
+        style={{
+          backgroundColor: 'var(--app-surface)',
+          borderColor: 'var(--app-border)',
+          color: 'var(--app-text)',
+        }}
+        className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-3xl border p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
@@ -171,18 +198,18 @@ export function ProfileModal({
                 {getInitials(currentUser.displayName)}
               </div>
             ) : (
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-violet-400/25 bg-[#1B1526] text-violet-300">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-violet-500/25 bg-violet-500/15 text-violet-600 dark:text-violet-300">
                 <UserPlus className="h-5 w-5" aria-hidden="true" />
               </div>
             )}
             <div>
-              <h2 id="profile-modal-title" className="font-display text-lg font-semibold text-white">
+              <h2 id="profile-modal-title" className="font-display text-lg font-semibold">
                 {currentUser ? 'Your Profile' : authMode === 'create' ? 'Create Profile' : 'Sign In'}
               </h2>
-              <p className="text-xs text-zinc-400">
+              <p className="text-xs text-[var(--app-text-muted)]">
                 {currentUser
-                  ? `@${currentUser.username} · Global unique handle`
-                  : 'Pick a unique username so people can find and message you'}
+                  ? `@${currentUser.username} · Unique handle & appearance`
+                  : 'Pick a unique username or customize your look'}
               </p>
             </div>
           </div>
@@ -191,14 +218,20 @@ export function ProfileModal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="-mr-2 -mt-2 flex h-10 w-10 items-center justify-center rounded-xl text-zinc-400 hover:bg-white/10 hover:text-white"
+            className="-mr-2 -mt-2 flex h-10 w-10 items-center justify-center rounded-xl text-[var(--app-text-muted)] hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
         {!currentUser && (
-          <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-2xl border border-white/10 bg-[#0A0A0F] p-1">
+          <div
+            style={{
+              backgroundColor: 'var(--app-surface-2)',
+              borderColor: 'var(--app-border)',
+            }}
+            className="mt-4 grid grid-cols-2 gap-1.5 rounded-2xl border p-1"
+          >
             <button
               type="button"
               onClick={() => {
@@ -208,7 +241,7 @@ export function ProfileModal({
               className={`min-h-[38px] rounded-xl text-xs font-medium transition-colors ${
                 authMode === 'create'
                   ? 'bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white'
-                  : 'text-zinc-400 hover:text-white'
+                  : 'text-[var(--app-text-muted)] hover:text-[var(--app-text)]'
               }`}
             >
               Create New
@@ -222,7 +255,7 @@ export function ProfileModal({
               className={`min-h-[38px] rounded-xl text-xs font-medium transition-colors ${
                 authMode === 'signin'
                   ? 'bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white'
-                  : 'text-zinc-400 hover:text-white'
+                  : 'text-[var(--app-text-muted)] hover:text-[var(--app-text)]'
               }`}
             >
               Sign In
@@ -232,7 +265,7 @@ export function ProfileModal({
 
         {!currentUser && authMode === 'signin' && localSavedProfiles.length > 0 && (
           <div className="mt-4">
-            <p className="text-xs font-medium text-zinc-400">Saved on this device</p>
+            <p className="text-xs font-medium text-[var(--app-text-muted)]">Saved on this device</p>
             <div className="mt-2 flex flex-wrap gap-2">
               {localSavedProfiles.map((prof) => (
                 <button
@@ -245,9 +278,13 @@ export function ProfileModal({
                     if (res.ok) onClose();
                     else setFormError(res.error || 'Failed to sign in.');
                   }}
-                  className="flex items-center gap-2 rounded-xl border border-white/12 bg-[#161622] px-3 py-2 text-xs font-medium text-zinc-100 transition-colors hover:border-violet-400/40 hover:bg-[#1E1E2E]"
+                  style={{
+                    backgroundColor: 'var(--app-surface-2)',
+                    borderColor: 'var(--app-border)',
+                  }}
+                  className="flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-colors hover:border-violet-400/50"
                 >
-                  <LogIn className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
+                  <LogIn className="h-3.5 w-3.5 text-violet-500 dark:text-violet-300" aria-hidden="true" />
                   <span>@{prof.username}</span>
                 </button>
               ))}
@@ -257,11 +294,11 @@ export function ProfileModal({
 
         <form onSubmit={handleCreateOrUpdate} className="mt-4 space-y-3.5">
           <div>
-            <label htmlFor="profile-username" className="block text-xs font-medium text-zinc-300">
+            <label htmlFor="profile-username" className="block text-xs font-medium text-[var(--app-text-muted)]">
               Username (unique)
             </label>
             <div className="relative mt-1.5">
-              <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-zinc-500">
+              <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-[var(--app-text-muted)]">
                 @
               </span>
               <input
@@ -276,22 +313,29 @@ export function ProfileModal({
                 maxLength={20}
                 autoComplete="username"
                 placeholder="e.g. rohit_99"
-                className="h-11 w-full rounded-xl border border-white/15 bg-[#151520] pl-8 pr-10 text-sm text-white placeholder:text-zinc-500 outline-none focus:border-fuchsia-400 focus:ring-2 focus:ring-fuchsia-500/25"
+                style={{
+                  backgroundColor: 'var(--app-surface-2)',
+                  borderColor: 'var(--app-border)',
+                  color: 'var(--app-text)',
+                }}
+                className="h-11 w-full rounded-xl border pl-8 pr-10 text-sm placeholder:text-[var(--app-text-muted)]/70 outline-none focus:border-fuchsia-400 focus:ring-2 focus:ring-fuchsia-500/25"
               />
               <div className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2">
-                {checking && <Loader2 className="h-4 w-4 animate-spin text-zinc-400" />}
+                {checking && <Loader2 className="h-4 w-4 animate-spin text-[var(--app-text-muted)]" />}
                 {!checking && availability?.available && (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                  <CheckCircle2 className="h-4 w-4 text-emerald-500" />
                 )}
                 {!checking && availability && !availability.available && (
-                  <XCircle className="h-4 w-4 text-rose-400" />
+                  <XCircle className="h-4 w-4 text-rose-500" />
                 )}
               </div>
             </div>
             {(currentUser || authMode === 'create') && availability && (
               <p
                 className={`mt-1.5 text-xs ${
-                  availability.available ? 'text-emerald-400' : 'text-rose-400'
+                  availability.available
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
                 }`}
               >
                 {availability.available
@@ -303,7 +347,7 @@ export function ProfileModal({
 
           {(currentUser || authMode === 'create') && (
             <div>
-              <label htmlFor="profile-display-name" className="block text-xs font-medium text-zinc-300">
+              <label htmlFor="profile-display-name" className="block text-xs font-medium text-[var(--app-text-muted)]">
                 Display name (optional)
               </label>
               <input
@@ -317,18 +361,23 @@ export function ProfileModal({
                 }}
                 maxLength={28}
                 placeholder="How your name appears in chats"
-                className="mt-1.5 h-11 w-full rounded-xl border border-white/15 bg-[#151520] px-3.5 text-sm text-white placeholder:text-zinc-500 outline-none focus:border-fuchsia-400 focus:ring-2 focus:ring-fuchsia-500/25"
+                style={{
+                  backgroundColor: 'var(--app-surface-2)',
+                  borderColor: 'var(--app-border)',
+                  color: 'var(--app-text)',
+                }}
+                className="mt-1.5 h-11 w-full rounded-xl border px-3.5 text-sm placeholder:text-[var(--app-text-muted)]/70 outline-none focus:border-fuchsia-400 focus:ring-2 focus:ring-fuchsia-500/25"
               />
             </div>
           )}
 
           {formError && (
-            <p role="alert" className="rounded-xl border border-rose-500/25 bg-rose-950/40 px-3 py-2 text-xs text-rose-300">
+            <p role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
               {formError}
             </p>
           )}
           {formSuccess && (
-            <p className="rounded-xl border border-emerald-500/25 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-300">
+            <p className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
               {formSuccess}
             </p>
           )}
@@ -359,27 +408,178 @@ export function ProfileModal({
           </button>
         </form>
 
+        {/* Appearance: Dark/Light Theme, Background Color & Text Font Design */}
+        <div
+          style={{ borderColor: 'var(--app-border)' }}
+          className="mt-5 space-y-4 border-t pt-4"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex items-center gap-2 text-xs font-semibold text-[var(--app-text)]">
+              {appearance.theme === 'dark' ? (
+                <Moon className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
+              ) : (
+                <Sun className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+              )}
+              Theme
+            </span>
+
+            <div
+              style={{
+                backgroundColor: 'var(--app-surface-2)',
+                borderColor: 'var(--app-border)',
+              }}
+              className="grid grid-cols-2 gap-1 rounded-xl border p-1"
+            >
+              <button
+                type="button"
+                onClick={() => onChangeTheme('dark')}
+                className={`flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors ${
+                  appearance.theme === 'dark'
+                    ? 'bg-violet-600 text-white'
+                    : 'text-[var(--app-text-muted)] hover:text-[var(--app-text)]'
+                }`}
+              >
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                Dark
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeTheme('light')}
+                className={`flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors ${
+                  appearance.theme === 'light'
+                    ? 'bg-violet-600 text-white'
+                    : 'text-[var(--app-text-muted)] hover:text-[var(--app-text)]'
+                }`}
+              >
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                Light
+              </button>
+            </div>
+          </div>
+
+          {/* Background Color Picker */}
+          <div>
+            <p className="flex items-center gap-2 text-xs font-semibold text-[var(--app-text)]">
+              <Palette className="h-3.5 w-3.5 text-fuchsia-500 dark:text-fuchsia-400" aria-hidden="true" />
+              Background color
+            </p>
+            <div className="mt-2.5 grid grid-cols-3 gap-2">
+              {BG_PRESETS.map((preset) => {
+                const selected = appearance.bgPreset === preset.id;
+                const swatch =
+                  appearance.theme === 'dark' ? preset.darkSwatch : preset.lightSwatch;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => onChangeBgPreset(preset.id)}
+                    style={{
+                      backgroundColor: 'var(--app-surface-2)',
+                      borderColor: selected ? preset.accentRing : 'var(--app-border)',
+                    }}
+                    className={`flex min-h-[42px] items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left text-xs font-medium transition-all ${
+                      selected ? 'ring-1 ring-fuchsia-500/40' : 'hover:opacity-90'
+                    }`}
+                  >
+                    <span
+                      style={{
+                        backgroundColor: swatch,
+                        borderColor: preset.accentRing,
+                      }}
+                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2"
+                    >
+                      {selected && (
+                        <Check
+                          className={`h-3 w-3 ${
+                            appearance.theme === 'dark' ? 'text-white' : 'text-zinc-900'
+                          }`}
+                          aria-hidden="true"
+                        />
+                      )}
+                    </span>
+                    <span className="truncate">{preset.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Text / Font Design Picker */}
+          <div>
+            <p className="flex items-center gap-2 text-xs font-semibold text-[var(--app-text)]">
+              <Type className="h-3.5 w-3.5 text-sky-500 dark:text-sky-400" aria-hidden="true" />
+              Text style
+            </p>
+            <div className="mt-2.5 grid grid-cols-3 gap-2">
+              {FONT_PRESETS.map((font) => {
+                const selected = appearance.fontPreset === font.id;
+                return (
+                  <button
+                    key={font.id}
+                    type="button"
+                    onClick={() => onChangeFontPreset(font.id)}
+                    style={{
+                      backgroundColor: selected ? 'var(--app-bubble-me)' : 'var(--app-surface-2)',
+                      borderColor: selected ? 'rgb(168 85 247 / 0.7)' : 'var(--app-border)',
+                    }}
+                    className="flex min-h-[52px] flex-col items-center justify-center rounded-xl border px-2 py-1.5 text-center transition-all hover:opacity-95"
+                  >
+                    <span
+                      style={{ fontFamily: font.fontFamily }}
+                      className="text-base font-semibold leading-tight"
+                    >
+                      {font.sample}
+                    </span>
+                    <span className="mt-0.5 text-[10px] text-[var(--app-text-muted)]">
+                      {font.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div
+              style={{
+                backgroundColor: 'var(--app-bubble-me)',
+                borderColor: 'var(--app-bubble-me-border)',
+                fontFamily: activeFont.fontFamily,
+              }}
+              className="mt-2.5 rounded-2xl border px-3.5 py-2 text-sm"
+            >
+              Preview: Hey! How are you doing today?
+            </div>
+          </div>
+        </div>
+
         {currentUser && (
-          <div className="mt-5 space-y-2.5 border-t border-white/10 pt-4">
+          <div
+            style={{ borderColor: 'var(--app-border)' }}
+            className="mt-5 space-y-2.5 border-t pt-4"
+          >
             {notifPermission !== 'unsupported' && (
-              <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#14141D] px-3.5 py-2.5">
+              <div
+                style={{
+                  backgroundColor: 'var(--app-surface-2)',
+                  borderColor: 'var(--app-border)',
+                }}
+                className="flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5"
+              >
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-zinc-100">Background delivery alerts</p>
-                  <p className="text-[11px] text-zinc-400">
+                  <p className="text-xs font-medium">Background delivery alerts</p>
+                  <p className="text-[11px] text-[var(--app-text-muted)]">
                     {notifPermission === 'granted'
                       ? 'Active — alerts arrive when data turns on'
                       : 'Get notified for offline messages & photos'}
                   </p>
                 </div>
                 {notifPermission === 'granted' ? (
-                  <span className="shrink-0 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
+                  <span className="shrink-0 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
                     On
                   </span>
                 ) : (
                   <button
                     type="button"
                     onClick={() => void handleRequestNotifications()}
-                    className="flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border border-violet-400/25 bg-violet-900/50 px-2.5 text-xs font-medium text-violet-100 hover:bg-violet-800/60"
+                    className="flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-600/15 px-2.5 text-xs font-medium text-violet-700 hover:bg-violet-600/25 dark:text-violet-100"
                   >
                     <Bell className="h-3.5 w-3.5" aria-hidden="true" />
                     Enable
@@ -394,9 +594,13 @@ export function ProfileModal({
                 await onLogout();
                 onClose();
               }}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#161621] px-4 text-sm font-medium text-zinc-100 transition-colors hover:bg-white/10"
+              style={{
+                backgroundColor: 'var(--app-surface-2)',
+                borderColor: 'var(--app-border)',
+              }}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border px-4 text-sm font-medium transition-colors hover:opacity-90"
             >
-              <LogOut className="h-4 w-4 text-zinc-300" aria-hidden="true" />
+              <LogOut className="h-4 w-4 text-[var(--app-text-muted)]" aria-hidden="true" />
               Log out
             </button>
 
@@ -404,21 +608,22 @@ export function ProfileModal({
               <button
                 type="button"
                 onClick={() => setConfirmDelete(true)}
-                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-rose-500/20 bg-rose-950/35 px-4 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-950/60"
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-4 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-500/20 dark:text-rose-300"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 Delete account permanently
               </button>
             ) : (
-              <div className="rounded-2xl border border-rose-500/30 bg-[#1B1016] p-3.5">
-                <p className="text-xs leading-relaxed text-zinc-200">
+              <div className="rounded-2xl border border-rose-500/35 bg-rose-500/10 p-3.5">
+                <p className="text-xs leading-relaxed">
                   This removes your profile <span className="font-semibold">@{currentUser.username}</span> and clears all your chats. Pending messages & photos already sent to offline users will still deliver when they come online.
                 </p>
                 <div className="mt-3 flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setConfirmDelete(false)}
-                    className="min-h-[38px] flex-1 rounded-xl bg-white/10 text-xs font-medium text-zinc-200 hover:bg-white/15"
+                    style={{ backgroundColor: 'var(--app-surface-2)' }}
+                    className="min-h-[38px] flex-1 rounded-xl text-xs font-medium"
                   >
                     Cancel
                   </button>

@@ -5,7 +5,7 @@ import {
   Mic,
   QrCode,
   ScanLine,
-  UserPlus,
+  User,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -21,7 +21,14 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePeerChat } from './hooks/usePeerChat';
 import { detectStandaloneMode, usePWAInstall } from './hooks/usePWAInstall';
 import { useUserProfile } from './hooks/useUserProfile';
-import type { AppTab, ParsedPeerTarget } from './types';
+import type {
+  AppearanceSettings,
+  AppTab,
+  BgPresetId,
+  FontPresetId,
+  ParsedPeerTarget,
+  ThemeMode,
+} from './types';
 import {
   clearUrlTarget,
   defaultPeerLabel,
@@ -29,6 +36,11 @@ import {
   getInitials,
   readInitialUrlTarget,
 } from './utils/chatStorage';
+import {
+  applyAppearanceToDocument,
+  loadAppearanceSettings,
+  saveAppearanceSettings,
+} from './utils/themeSettings';
 
 export default function App() {
   const initialTargetRef = useRef<ParsedPeerTarget | null | undefined>(undefined);
@@ -39,6 +51,27 @@ export default function App() {
 
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const isOnline = useOnlineStatus();
+
+  const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
+    loadAppearanceSettings()
+  );
+
+  useEffect(() => {
+    applyAppearanceToDocument(appearance);
+    saveAppearanceSettings(appearance);
+  }, [appearance]);
+
+  const handleChangeTheme = useCallback((theme: ThemeMode) => {
+    setAppearance((prev) => ({ ...prev, theme }));
+  }, []);
+
+  const handleChangeBgPreset = useCallback((bgPreset: BgPresetId) => {
+    setAppearance((prev) => ({ ...prev, bgPreset }));
+  }, []);
+
+  const handleChangeFontPreset = useCallback((fontPreset: FontPresetId) => {
+    setAppearance((prev) => ({ ...prev, fontPreset }));
+  }, []);
 
   const {
     currentUser,
@@ -75,6 +108,100 @@ export default function App() {
     peerId: string;
     peerName: string;
   } | null>(null);
+
+  // Mobile system Back button & gesture history stack management
+  const chatInnerBackRef = useRef<(() => boolean) | null>(null);
+  const pushedCountRef = useRef(0);
+  const ignoreNextPopRef = useRef(0);
+  const latestUiStateRef = useRef({
+    showInstallGuide,
+    showProfileModal,
+    activePeerId,
+    guestLocked,
+    splitVoiceOpen,
+    activeTab,
+  });
+  latestUiStateRef.current = {
+    showInstallGuide,
+    showProfileModal,
+    activePeerId,
+    guestLocked,
+    splitVoiceOpen,
+    activeTab,
+  };
+
+  const desiredHistoryDepth =
+    (activeTab !== 'chats' ? 1 : 0) +
+    (splitVoiceOpen ? 1 : 0) +
+    (activePeerId && !guestLocked ? 1 : 0) +
+    (showProfileModal ? 1 : 0) +
+    (showInstallGuide ? 1 : 0);
+
+  const prevDesiredDepthRef = useRef(desiredHistoryDepth);
+  useEffect(() => {
+    const prev = prevDesiredDepthRef.current;
+    prevDesiredDepthRef.current = desiredHistoryDepth;
+    if (desiredHistoryDepth > prev) {
+      const diff = desiredHistoryDepth - prev;
+      for (let i = 0; i < diff; i++) {
+        pushedCountRef.current += 1;
+        window.history.pushState({ blinkqrLayer: pushedCountRef.current }, '');
+      }
+    } else if (desiredHistoryDepth < prev && pushedCountRef.current > desiredHistoryDepth) {
+      // Closed via UI button or swipe gesture -> pop synthetic history entries silently
+      const diff = pushedCountRef.current - desiredHistoryDepth;
+      pushedCountRef.current = desiredHistoryDepth;
+      ignoreNextPopRef.current += diff;
+      window.history.go(-diff);
+    }
+  }, [desiredHistoryDepth]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (ignoreNextPopRef.current > 0) {
+        ignoreNextPopRef.current -= 1;
+        return;
+      }
+
+      const cur = latestUiStateRef.current;
+      // First give active ChatRoomView a chance to close an open photo lightbox / language picker / menu.
+      if (cur.activePeerId && chatInnerBackRef.current && chatInnerBackRef.current()) {
+        // Re-push to keep the chat entry on the stack since we only closed an inner overlay.
+        window.history.pushState({ blinkqrLayer: pushedCountRef.current }, '');
+        return;
+      }
+
+      pushedCountRef.current = Math.max(0, pushedCountRef.current - 1);
+
+      if (cur.showInstallGuide) {
+        prevDesiredDepthRef.current = Math.max(0, prevDesiredDepthRef.current - 1);
+        setShowInstallGuide(false);
+        return;
+      }
+      if (cur.showProfileModal) {
+        prevDesiredDepthRef.current = Math.max(0, prevDesiredDepthRef.current - 1);
+        setShowProfileModal(false);
+        return;
+      }
+      if (cur.activePeerId && !cur.guestLocked) {
+        prevDesiredDepthRef.current = Math.max(0, prevDesiredDepthRef.current - 1);
+        setActivePeerId(null);
+        return;
+      }
+      if (cur.splitVoiceOpen) {
+        prevDesiredDepthRef.current = Math.max(0, prevDesiredDepthRef.current - 1);
+        setSplitVoiceOpen(false);
+        return;
+      }
+      if (cur.activeTab !== 'chats') {
+        prevDesiredDepthRef.current = Math.max(0, prevDesiredDepthRef.current - 1);
+        setActiveTab('chats');
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Unlock full app experience once installed as a PWA or signed into a profile.
   useEffect(() => {
@@ -251,14 +378,17 @@ export default function App() {
     : null;
 
   return (
-    <div className="flex min-h-full flex-col overflow-x-hidden bg-[#07070A] text-[#F4F4F6]">
+    <div
+      style={{ backgroundColor: 'var(--app-bg)', color: 'var(--app-text)' }}
+      className="flex min-h-full flex-col overflow-x-hidden"
+    >
       {/* Guest Erased Confirmation State */}
       {guestErased ? (
         <main className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-white">
+          <h1 className="font-display text-2xl font-semibold tracking-tight">
             Chat erased
           </h1>
-          <p className="mt-2 max-w-xs text-sm leading-relaxed text-zinc-400">
+          <p className="mt-2 max-w-xs text-sm leading-relaxed text-[var(--app-text-muted)]">
             The connection is closed and every message from this session has been cleared.
           </p>
           <button
@@ -275,9 +405,15 @@ export default function App() {
         </main>
       ) : (
         <>
-          {/* Top Navigation Header: Brand + My QR / Scan / Self + Profile + Install */}
+          {/* Top Navigation Header: Brand + My QR / Scan / Self + Install (Profile moved to Bottom Circle) */}
           {!activeThread && (
-            <header className="pt-safe sticky top-0 z-20 border-b border-white/10 bg-[#07070A]/90 backdrop-blur-md">
+            <header
+              style={{
+                backgroundColor: 'var(--app-header)',
+                borderColor: 'var(--app-border)',
+              }}
+              className="pt-safe sticky top-0 z-20 border-b backdrop-blur-md"
+            >
               <div className="mx-auto flex h-14 w-full max-w-5xl items-center justify-between gap-2 px-3 sm:gap-4 sm:px-8 lg:h-16">
                 <a
                   href="/"
@@ -285,7 +421,7 @@ export default function App() {
                     e.preventDefault();
                     setActiveTab('chats');
                   }}
-                  className="font-display bg-gradient-to-r from-violet-400 via-fuchsia-400 to-amber-300 bg-clip-text text-base font-bold tracking-tight text-transparent whitespace-nowrap shrink-0 sm:text-lg"
+                  className="font-display bg-gradient-to-r from-violet-500 via-fuchsia-500 to-amber-400 bg-clip-text text-base font-bold tracking-tight text-transparent whitespace-nowrap shrink-0 sm:text-lg"
                 >
                   BlinkQR
                 </a>
@@ -296,8 +432,8 @@ export default function App() {
                     onClick={() => setActiveTab('qr')}
                     className={`flex min-h-[38px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:px-3 sm:text-sm ${
                       activeTab === 'qr'
-                        ? 'bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/35'
-                        : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white'
+                        ? 'bg-violet-500/20 text-violet-700 ring-1 ring-violet-500/40 dark:text-violet-200'
+                        : 'text-[var(--app-text-muted)] hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/[0.06]'
                     }`}
                   >
                     <QrCode className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -309,8 +445,8 @@ export default function App() {
                     onClick={() => setActiveTab('scan')}
                     className={`flex min-h-[38px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:px-3 sm:text-sm ${
                       activeTab === 'scan'
-                        ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35'
-                        : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white'
+                        ? 'bg-sky-500/20 text-sky-700 ring-1 ring-sky-500/40 dark:text-sky-200'
+                        : 'text-[var(--app-text-muted)] hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/[0.06]'
                     }`}
                   >
                     <ScanLine className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -320,58 +456,24 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setSplitVoiceOpen(true)}
-                    className="flex min-h-[38px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-emerald-300/90 transition-colors hover:bg-emerald-500/15 hover:text-emerald-200 whitespace-nowrap shrink-0 sm:px-3 sm:text-sm"
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-500/15 dark:text-emerald-300/90 whitespace-nowrap shrink-0 sm:px-3 sm:text-sm"
                   >
                     <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>Self</span>
                   </button>
                 </nav>
 
-                <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                {!isInstalled && (
                   <button
                     type="button"
-                    onClick={() => setShowProfileModal(true)}
-                    aria-label={
-                      currentUser ? `Open profile @${currentUser.username}` : 'Create profile or sign in'
-                    }
-                    className="flex min-h-[38px] max-w-[140px] items-center gap-1.5 rounded-xl border border-white/15 bg-[#12121B] px-2.5 text-xs font-medium text-zinc-100 transition-colors hover:border-fuchsia-400/40 hover:bg-[#191926] whitespace-nowrap shrink-0"
+                    onClick={handleRequestInstall}
+                    aria-label="Install app"
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 px-2.5 text-xs font-medium text-white transition-opacity hover:opacity-95 whitespace-nowrap shrink-0 sm:px-3"
                   >
-                    {currentUser ? (
-                      <>
-                        <span
-                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-[10px] font-bold text-white ${getAvatarGradient(
-                            currentUser.peerId
-                          )}`}
-                        >
-                          {getInitials(currentUser.displayName)}
-                        </span>
-                        <span className="truncate font-mono">@{currentUser.username}</span>
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            isOnline ? 'bg-emerald-400' : 'bg-zinc-500'
-                          }`}
-                        />
-                      </>
-                    ) : (
-                      <>
-                        <UserPlus className="h-3.5 w-3.5 text-fuchsia-400" aria-hidden="true" />
-                        <span>Profile</span>
-                      </>
-                    )}
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Install</span>
                   </button>
-
-                  {!isInstalled && (
-                    <button
-                      type="button"
-                      onClick={handleRequestInstall}
-                      aria-label="Install app"
-                      className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 px-2.5 text-xs font-medium text-white transition-opacity hover:opacity-95 whitespace-nowrap shrink-0 sm:px-3"
-                    >
-                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span className="hidden sm:inline">Install</span>
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
             </header>
           )}
@@ -430,20 +532,24 @@ export default function App() {
             </main>
           )}
 
-          {/* Bottom Tab Bar: Chats & Online (Global Users + Offline Search) */}
+          {/* Bottom Tab Bar: Chats · Online · Profile Circle ONLY */}
           {!activeThread && (
             <nav
-              aria-label="Chats and Online Users"
-              className="pb-safe fixed bottom-0 left-0 right-0 z-20 border-t border-white/10 bg-[#0A0A0F]/95 backdrop-blur-md"
+              aria-label="Bottom Navigation"
+              style={{
+                backgroundColor: 'var(--app-header)',
+                borderColor: 'var(--app-border)',
+              }}
+              className="pb-safe fixed bottom-0 left-0 right-0 z-20 border-t backdrop-blur-md"
             >
-              <div className="mx-auto grid h-16 max-w-2xl grid-cols-2">
+              <div className="mx-auto grid h-16 max-w-2xl grid-cols-3 items-center">
                 <button
                   type="button"
                   onClick={() => setActiveTab('chats')}
-                  className={`flex items-center justify-center gap-2 transition-colors ${
+                  className={`flex h-full items-center justify-center gap-2 transition-colors ${
                     activeTab === 'chats'
-                      ? 'text-fuchsia-400'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'text-fuchsia-600 dark:text-fuchsia-400'
+                      : 'text-[var(--app-text-muted)] hover:text-[var(--app-text)]'
                   }`}
                 >
                   <MessageSquare
@@ -453,7 +559,7 @@ export default function App() {
                   />
                   <span className="text-sm font-medium">Chats</span>
                   {totalUnread > 0 && (
-                    <span className="rounded-full bg-fuchsia-500/25 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-fuchsia-200">
+                    <span className="rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-fuchsia-700 dark:text-fuchsia-200">
                       {totalUnread}
                     </span>
                   )}
@@ -462,10 +568,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('online')}
-                  className={`flex items-center justify-center gap-2 transition-colors ${
+                  className={`flex h-full items-center justify-center gap-2 transition-colors ${
                     activeTab === 'online'
-                      ? 'text-emerald-400'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-[var(--app-text-muted)] hover:text-[var(--app-text)]'
                   }`}
                 >
                   <Globe
@@ -474,11 +580,53 @@ export default function App() {
                     aria-hidden="true"
                   />
                   <span className="text-sm font-medium">Online</span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-300">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                     {onlineUsers.length}
                   </span>
                 </button>
+
+                {/* Circle-only Profile Trigger */}
+                <div className="flex h-full items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowProfileModal(true)}
+                    aria-label={
+                      currentUser
+                        ? `Open profile @${currentUser.username}`
+                        : 'Open profile and appearance'
+                    }
+                    className="relative flex h-11 w-11 items-center justify-center rounded-full transition-transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400"
+                  >
+                    {currentUser ? (
+                      <>
+                        <span
+                          className={`flex h-10 w-10 items-center justify-center rounded-full border-2 border-white/25 bg-gradient-to-br text-xs font-bold text-white shadow-md ${getAvatarGradient(
+                            currentUser.peerId
+                          )}`}
+                        >
+                          {getInitials(currentUser.displayName)}
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          className={`absolute bottom-0.5 right-0.5 h-3 w-3 rounded-full border-2 border-[var(--app-bg)] ${
+                            isOnline ? 'bg-emerald-400' : 'bg-zinc-400'
+                          }`}
+                        />
+                      </>
+                    ) : (
+                      <span
+                        style={{
+                          backgroundColor: 'var(--app-surface-2)',
+                          borderColor: 'var(--app-border)',
+                        }}
+                        className="flex h-10 w-10 items-center justify-center rounded-full border text-fuchsia-500 dark:text-fuchsia-300"
+                      >
+                        <User className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                    )}
+                  </button>
+                </div>
               </div>
             </nav>
           )}
@@ -494,6 +642,7 @@ export default function App() {
               isInstalled={isInstalled}
               isGuestLocked={guestLocked}
               autoSaveImages={autoSaveImages}
+              innerBackRef={chatInnerBackRef}
               onToggleAutoSaveImages={setAutoSaveImages}
               onSelectLanguage={setPreferredLanguage}
               onRetryTranslate={(msgId) => retryTranslateMessage(activeThread.peerId, msgId)}
@@ -530,7 +679,14 @@ export default function App() {
 
       {/* Non-intrusive incoming chat notice while viewing another peer */}
       {incomingNotice && !guestLocked && incomingNotice.peerId !== activePeerId && (
-        <div className="fixed left-4 right-4 top-16 z-50 mx-auto flex max-w-sm items-center justify-between gap-3 rounded-2xl border border-violet-400/20 bg-[#131219] px-4 py-3 text-sm text-zinc-100 shadow-2xl">
+        <div
+          style={{
+            backgroundColor: 'var(--app-surface)',
+            borderColor: 'var(--app-border)',
+            color: 'var(--app-text)',
+          }}
+          className="fixed left-4 right-4 top-16 z-50 mx-auto flex max-w-sm items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm shadow-2xl"
+        >
           <span className="truncate">{incomingNotice.peerName} sent a message</span>
           <div className="flex shrink-0 items-center gap-1">
             <button
@@ -539,7 +695,7 @@ export default function App() {
                 setActivePeerId(incomingNotice.peerId);
                 setIncomingNotice(null);
               }}
-              className="min-h-[36px] rounded-lg border border-violet-400/25 bg-violet-800/80 px-3 text-xs font-medium text-violet-50 hover:bg-violet-700/80"
+              className="min-h-[36px] rounded-lg bg-violet-600 px-3 text-xs font-medium text-white hover:bg-violet-500"
             >
               Open
             </button>
@@ -547,7 +703,7 @@ export default function App() {
               type="button"
               onClick={() => setIncomingNotice(null)}
               aria-label="Dismiss notification"
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-400 hover:text-white"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--app-text-muted)] hover:text-[var(--app-text)]"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -559,17 +715,21 @@ export default function App() {
       {!isOnline && (
         <div
           role="status"
-          className="fixed bottom-20 left-4 z-50 rounded-xl border border-amber-400/35 bg-amber-950/90 px-3.5 py-2 text-xs font-medium text-amber-200 shadow-lg backdrop-blur-sm"
+          className="fixed bottom-20 left-4 z-50 rounded-xl border border-amber-500/35 bg-amber-950/90 px-3.5 py-2 text-xs font-medium text-amber-100 shadow-lg backdrop-blur-sm"
         >
           You are offline — messages & photos will deliver when back online.
         </div>
       )}
 
-      {/* Profile Modal (Create Unique Username, Update, Logout, Delete Account) */}
+      {/* Profile Modal (Profile Details, Theme, Background Color & Text Design) */}
       {showProfileModal && (
         <ProfileModal
           currentUser={currentUser}
           localSavedProfiles={localSavedProfiles}
+          appearance={appearance}
+          onChangeTheme={handleChangeTheme}
+          onChangeBgPreset={handleChangeBgPreset}
+          onChangeFontPreset={handleChangeFontPreset}
           onClose={() => setShowProfileModal(false)}
           onCheckUsername={checkUsernameAvailable}
           onCreateProfile={createProfile}

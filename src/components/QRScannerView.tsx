@@ -283,13 +283,13 @@ export function QRScannerView({ ownPeerId, onDetected }: QRScannerViewProps) {
 
       {/* Scan from Photo or Paste Link */}
       <div className="relative mx-auto flex w-full max-w-[344px] flex-col lg:col-span-6 lg:mx-0 lg:max-w-md">
-        <h1 className="font-display hidden text-[clamp(2rem,3.4vw,2.75rem)] font-semibold leading-[1.1] tracking-tight text-white [text-wrap:balance] lg:block">
+        <h1 className="font-display hidden text-[clamp(2rem,3.4vw,2.75rem)] font-semibold leading-[1.1] tracking-tight text-[var(--app-text)] [text-wrap:balance] lg:block">
           Scan a{' '}
-          <span className="bg-gradient-to-r from-sky-400 via-violet-400 to-emerald-400 bg-clip-text text-transparent">
+          <span className="bg-gradient-to-r from-sky-500 via-violet-500 to-emerald-500 bg-clip-text text-transparent dark:from-sky-400 dark:via-violet-400 dark:to-emerald-400">
             QR code.
           </span>
         </h1>
-        <p className="text-center text-[15px] leading-relaxed text-zinc-400 lg:mt-4 lg:text-left">
+        <p className="text-center text-[15px] leading-relaxed text-[var(--app-text-muted)] lg:mt-4 lg:text-left">
           Point your camera at another person’s BlinkQR screen to jump straight into a private
           1-on-1 chat.
         </p>
@@ -304,14 +304,26 @@ export function QRScannerView({ ownPeerId, onDetected }: QRScannerViewProps) {
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          className="mt-6 flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-white/15 bg-[#111118] px-5 text-sm font-medium text-white transition-colors hover:border-sky-400/45 hover:bg-[#171722] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 whitespace-nowrap"
+          style={{
+            backgroundColor: 'var(--app-surface)',
+            borderColor: 'var(--app-border)',
+            color: 'var(--app-text)',
+          }}
+          className="mt-6 flex h-12 w-full items-center justify-center gap-2 rounded-2xl border px-5 text-sm font-medium transition-colors hover:border-sky-400/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 whitespace-nowrap"
         >
-          <ImagePlus className="h-[18px] w-[18px] text-sky-400" aria-hidden="true" />
+          <ImagePlus className="h-[18px] w-[18px] text-sky-500 dark:text-sky-400" aria-hidden="true" />
           Scan from image
         </button>
 
-        <form onSubmit={handleManualSubmit} className="mt-5 border-t border-white/10 pt-5">
-          <label htmlFor="peer-link-input" className="block text-xs font-medium text-zinc-400">
+        <form
+          onSubmit={handleManualSubmit}
+          style={{ borderColor: 'var(--app-border)' }}
+          className="mt-5 border-t pt-5"
+        >
+          <label
+            htmlFor="peer-link-input"
+            className="block text-xs font-medium text-[var(--app-text-muted)]"
+          >
             Or paste a link or 8-character code
           </label>
           <div className="mt-2 flex items-center gap-2">
@@ -324,13 +336,18 @@ export function QRScannerView({ ownPeerId, onDetected }: QRScannerViewProps) {
                 if (feedback) setFeedback(null);
               }}
               placeholder="Paste link or XXXX-XXXX"
-              className="h-12 min-w-0 flex-1 rounded-xl border border-white/15 bg-[#111118] px-3.5 text-sm text-white placeholder:text-zinc-500 outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-500/25"
+              style={{
+                backgroundColor: 'var(--app-surface)',
+                borderColor: 'var(--app-border)',
+                color: 'var(--app-text)',
+              }}
+              className="h-12 min-w-0 flex-1 rounded-xl border px-3.5 text-sm placeholder:text-[var(--app-text-muted)]/75 outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-500/25"
             />
             <button
               type="submit"
               disabled={!manualValue.trim()}
               aria-label="Connect to chat"
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-r from-sky-500 to-violet-500 text-white transition-opacity hover:opacity-95 disabled:from-zinc-800 disabled:to-zinc-800 disabled:text-zinc-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-r from-sky-500 to-violet-500 text-white transition-opacity hover:opacity-95 disabled:from-zinc-400/30 disabled:to-zinc-400/30 disabled:text-[var(--app-text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
             >
               <ArrowRight className="h-[18px] w-[18px]" aria-hidden="true" />
             </button>

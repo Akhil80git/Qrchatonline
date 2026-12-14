@@ -36,10 +36,10 @@ export function ChatHistoryView({
     <section className="mx-auto w-full max-w-2xl px-5 py-6 sm:px-8 lg:py-10">
       <div className="flex items-baseline justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--app-text)]">
             Chats
           </h1>
-          <p className="mt-1 text-xs text-zinc-400">
+          <p className="mt-1 text-xs text-[var(--app-text-muted)]">
             {currentUser
               ? `Signed in as @${currentUser.username} · Saved locally`
               : isInstalled
@@ -52,7 +52,7 @@ export function ChatHistoryView({
           <button
             type="button"
             onClick={() => setConfirmClearAll(true)}
-            className="min-h-[44px] px-2 text-sm font-medium text-zinc-400 transition-colors hover:text-rose-400 whitespace-nowrap"
+            className="min-h-[44px] px-2 text-sm font-medium text-[var(--app-text-muted)] transition-colors hover:text-rose-500 dark:hover:text-rose-400 whitespace-nowrap"
           >
             Clear all
           </button>
@@ -60,13 +60,15 @@ export function ChatHistoryView({
       </div>
 
       {confirmClearAll && (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-400/20 bg-[#140E12] px-4 py-3 text-sm">
-          <span className="text-zinc-200">Delete all chats from this device?</span>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/25 bg-rose-500/10 px-4 py-3 text-sm">
+          <span className="font-medium text-[var(--app-text)]">
+            Delete all chats from this device?
+          </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setConfirmClearAll(false)}
-              className="min-h-[40px] rounded-lg px-3 font-medium text-zinc-400 hover:bg-white/10 hover:text-white"
+              className="min-h-[40px] rounded-lg px-3 font-medium text-[var(--app-text-muted)] hover:bg-black/5 hover:text-[var(--app-text)] dark:hover:bg-white/10"
             >
               Cancel
             </button>
@@ -76,7 +78,7 @@ export function ChatHistoryView({
                 onClearAll();
                 setConfirmClearAll(false);
               }}
-              className="min-h-[40px] rounded-lg border border-rose-400/25 bg-rose-900/80 px-3.5 font-medium text-rose-50 hover:bg-rose-800/80"
+              className="min-h-[40px] rounded-lg bg-rose-600 px-3.5 font-medium text-white hover:bg-rose-500"
             >
               Delete all
             </button>
@@ -85,21 +87,31 @@ export function ChatHistoryView({
       )}
 
       {!isInstalled && !currentUser && (
-        <div className="mt-5 flex flex-col items-start justify-between gap-4 rounded-2xl border border-white/10 bg-[#101016] p-5 sm:flex-row sm:items-center">
+        <div
+          style={{
+            backgroundColor: 'var(--app-surface)',
+            borderColor: 'var(--app-border)',
+          }}
+          className="mt-5 flex flex-col items-start justify-between gap-4 rounded-2xl border p-5 sm:flex-row sm:items-center"
+        >
           <div className="min-w-0">
-            <p className="text-sm font-medium text-zinc-100">
+            <p className="text-sm font-medium text-[var(--app-text)]">
               Install BlinkQR to keep chat history
             </p>
-            <p className="mt-0.5 text-sm text-zinc-400">
+            <p className="mt-0.5 text-sm text-[var(--app-text-muted)]">
               In the browser without a profile, conversations stay only while this tab is open.
             </p>
           </div>
           <button
             type="button"
             onClick={onRequestInstall}
-            className="flex min-h-[44px] shrink-0 items-center gap-2 rounded-xl border border-violet-400/20 bg-[#1F182B] px-4 text-sm font-medium text-violet-100 transition-colors hover:bg-[#271F36] whitespace-nowrap"
+            style={{
+              backgroundColor: 'var(--app-bubble-me)',
+              borderColor: 'var(--app-bubble-me-border)',
+            }}
+            className="flex min-h-[44px] shrink-0 items-center gap-2 rounded-xl border px-4 text-sm font-medium text-violet-900 transition-opacity hover:opacity-90 dark:text-violet-100 whitespace-nowrap"
           >
-            <Download className="h-4 w-4 text-violet-300/80" aria-hidden="true" />
+            <Download className="h-4 w-4 text-violet-600 dark:text-violet-300/80" aria-hidden="true" />
             Install app
           </button>
         </div>
@@ -107,11 +119,17 @@ export function ChatHistoryView({
 
       {threads.length === 0 ? (
         <div className="mt-12 flex flex-col items-center text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-violet-400/20 bg-[#1A1524] text-violet-300/80">
+          <div
+            style={{
+              backgroundColor: 'var(--app-bubble-me)',
+              borderColor: 'var(--app-bubble-me-border)',
+            }}
+            className="flex h-12 w-12 items-center justify-center rounded-2xl border text-violet-600 dark:text-violet-300/80"
+          >
             <MessageSquare className="h-5 w-5" aria-hidden="true" />
           </div>
-          <p className="mt-4 text-base font-medium text-zinc-100">No conversations yet</p>
-          <p className="mt-1 max-w-xs text-sm text-zinc-400">
+          <p className="mt-4 text-base font-medium text-[var(--app-text)]">No conversations yet</p>
+          <p className="mt-1 max-w-xs text-sm text-[var(--app-text-muted)]">
             Find anyone in Online Users (even if offline) or scan a QR code to start chatting.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
@@ -126,15 +144,26 @@ export function ChatHistoryView({
             <button
               type="button"
               onClick={onOpenScanner}
-              className="min-h-[44px] rounded-xl border border-white/15 bg-[#12121A] px-5 text-sm font-medium text-zinc-100 transition-colors hover:bg-white/10 whitespace-nowrap"
+              style={{
+                backgroundColor: 'var(--app-surface)',
+                borderColor: 'var(--app-border)',
+                color: 'var(--app-text)',
+              }}
+              className="min-h-[44px] rounded-xl border px-5 text-sm font-medium transition-opacity hover:opacity-90 whitespace-nowrap"
             >
               Scan QR
             </button>
           </div>
         </div>
       ) : (
-        <ul className="mt-5 divide-y divide-white/[0.08] overflow-hidden rounded-2xl border border-white/10 bg-[#0E0E15]">
-          {threads.map((thread) => {
+        <ul
+          style={{
+            backgroundColor: 'var(--app-surface)',
+            borderColor: 'var(--app-border)',
+          }}
+          className="mt-5 overflow-hidden rounded-2xl border"
+        >
+          {threads.map((thread, idx) => {
             const last = thread.messages[thread.messages.length - 1];
             const isConnected = connectionStates[thread.peerId] === 'connected';
             const dirOnline = Boolean(
@@ -142,15 +171,21 @@ export function ChatHistoryView({
             );
             const isOnline = isConnected || dirOnline;
             return (
-              <li key={thread.peerId} className="flex items-center">
+              <li
+                key={thread.peerId}
+                style={{
+                  borderTopColor: idx > 0 ? 'var(--app-border)' : undefined,
+                }}
+                className={`flex items-center ${idx > 0 ? 'border-t' : ''}`}
+              >
                 <button
                   type="button"
                   onClick={() => onOpenChat(thread.peerId)}
-                  className="flex min-h-[72px] min-w-0 flex-1 items-center gap-3.5 px-4 py-3 text-left transition-colors hover:bg-white/[0.04] focus-visible:bg-white/[0.04] focus-visible:outline-none"
+                  className="flex min-h-[72px] min-w-0 flex-1 items-center gap-3.5 px-4 py-3 text-left transition-colors hover:bg-black/[0.03] focus-visible:bg-black/[0.04] dark:hover:bg-white/[0.04] dark:focus-visible:bg-white/[0.04] focus-visible:outline-none"
                 >
                   <div className="relative shrink-0">
                     <div
-                      className={`flex h-11 w-11 items-center justify-center rounded-full border border-white/10 bg-gradient-to-br text-sm font-semibold text-zinc-100 ${getAvatarGradient(
+                      className={`flex h-11 w-11 items-center justify-center rounded-full border border-black/10 bg-gradient-to-br text-sm font-semibold text-white dark:border-white/10 ${getAvatarGradient(
                         thread.peerId
                       )}`}
                     >
@@ -158,32 +193,33 @@ export function ChatHistoryView({
                     </div>
                     <span
                       aria-label={isOnline ? 'Online' : 'Offline'}
-                      className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#0E0E15] ${
-                        isOnline ? 'bg-emerald-400' : 'bg-zinc-500'
+                      style={{ borderColor: 'var(--app-surface)' }}
+                      className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 ${
+                        isOnline ? 'bg-emerald-400' : 'bg-zinc-400 dark:bg-zinc-500'
                       }`}
                     />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline justify-between gap-2">
                       <div className="flex min-w-0 items-baseline gap-1.5">
-                        <span className="truncate text-[15px] font-medium text-white">
+                        <span className="truncate text-[15px] font-medium text-[var(--app-text)]">
                           {thread.peerName}
                         </span>
                         {thread.peerUsername && (
-                          <span className="truncate font-mono text-[11px] text-zinc-500">
+                          <span className="truncate font-mono text-[11px] text-[var(--app-text-muted)]">
                             @{thread.peerUsername}
                           </span>
                         )}
                       </div>
-                      <span className="shrink-0 text-xs tabular-nums text-zinc-500">
+                      <span className="shrink-0 text-xs tabular-nums text-[var(--app-text-muted)]">
                         {formatThreadTime(thread.updatedAt)}
                       </span>
                     </div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-sm text-zinc-400">
+                    <div className="mt-0.5 flex items-center gap-1.5 text-sm text-[var(--app-text-muted)]">
                       {last?.kind === 'image' && (
-                        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                        <ImageIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       )}
-                      <span className="truncate">
+                      <span className="font-user-text truncate">
                         {last
                           ? `${last.sender === 'me' ? 'You: ' : ''}${last.kind === 'image' ? 'Photo' : last.text}`
                           : isOnline
@@ -191,7 +227,7 @@ export function ChatHistoryView({
                             : 'Offline · Messages queue for delivery'}
                       </span>
                       {thread.unread > 0 && (
-                        <span className="ml-auto shrink-0 rounded-full bg-violet-500/20 px-2 py-0.5 text-xs font-semibold tabular-nums text-violet-300">
+                        <span className="ml-auto shrink-0 rounded-full bg-violet-500/20 px-2 py-0.5 text-xs font-semibold tabular-nums text-violet-700 dark:text-violet-300">
                           {thread.unread}
                         </span>
                       )}
@@ -202,7 +238,7 @@ export function ChatHistoryView({
                   type="button"
                   onClick={() => onDeleteThread(thread.peerId)}
                   aria-label={`Delete chat with ${thread.peerName}`}
-                  className="mr-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                  className="mr-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[var(--app-text-muted)] transition-colors hover:bg-rose-500/15 hover:text-rose-500 dark:hover:text-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
                 >
                   <Trash2 className="h-[17px] w-[17px]" aria-hidden="true" />
                 </button>
@@ -214,4 +250,3 @@ export function ChatHistoryView({
     </section>
   );
 }
-
