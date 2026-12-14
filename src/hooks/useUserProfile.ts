@@ -14,7 +14,6 @@ import {
   normalizeUsername,
   openSyncBus,
   postSyncBusEvent,
-  probeRemoteUsernameAvailability,
   removeDirectoryUser,
   saveActiveUsername,
   upsertDirectoryUser,
@@ -140,21 +139,9 @@ export function useUserProfile() {
         return { available: true, normalized: clean };
       }
 
-      const remoteFree = await probeRemoteUsernameAvailability(
-        clean,
-        currentUser?.peerId ?? null
-      );
-      if (!remoteFree) {
-        return {
-          available: false,
-          normalized: clean,
-          reason: `@${clean} is currently active on another device.`,
-        };
-      }
-
       return { available: true, normalized: clean };
     },
-    [activeUsername, currentUser?.peerId]
+    [activeUsername]
   );
 
   const createProfile = useCallback(

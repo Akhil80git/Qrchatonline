@@ -141,12 +141,22 @@ export async function removeDirectoryRecordFromIdb(username: string): Promise<vo
 }
 
 export async function enqueueMailboxItem(item: MailboxItem): Promise<void> {
+  let itemToStore: MailboxItem = { ...item };
+  if (item.kind === 'image' && item.blob && !item.imageData) {
+    try {
+      itemToStore.imageData = await item.blob.arrayBuffer();
+      delete itemToStore.blob;
+    } catch {
+      // Fallback to keeping blob if arrayBuffer fails
+    }
+  }
+
   const db = await openMailboxDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(OUTBOX_STORE, 'readwrite');
-      tx.objectStore(OUTBOX_STORE).put(item);
+      tx.objectStore(OUTBOX_STORE).put(itemToStore);
       tx.oncomplete = () => {
         db.close();
         resolve();

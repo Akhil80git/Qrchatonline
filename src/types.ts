@@ -62,6 +62,7 @@ export interface MailboxItem {
   width?: number;
   height?: number;
   thumb?: string;
+  imageData?: ArrayBuffer;
   blob?: Blob;
   bytes?: number;
   ts: number;

@@ -45,90 +45,114 @@ async function processPendingDeliveries() {
   if (!db) return;
 
   try {
-    const targetUsername = await new Promise((resolve) => {
+    const candidateUsernames = await new Promise((resolve) => {
       try {
-        const tx = db.transaction(DEVICE_STATE_STORE, 'readonly');
-        const store = tx.objectStore(DEVICE_STATE_STORE);
-        const activeReq = store.get('activeUsername');
-        const ownerReq = store.get('lastOwnerUsername');
+        const tx = db.transaction([DEVICE_STATE_STORE, 'directory'], 'readonly');
+        const stateStore = tx.objectStore(DEVICE_STATE_STORE);
+        const dirStore = tx.objectStore('directory');
+        const activeReq = stateStore.get('activeUsername');
+        const ownerReq = stateStore.get('lastOwnerUsername');
+        const allDirReq = dirStore.getAll();
         let activeVal = null;
         let ownerVal = null;
+        let dirRows = [];
         activeReq.onsuccess = () => {
           activeVal = activeReq.result && activeReq.result.value ? activeReq.result.value : null;
         };
         ownerReq.onsuccess = () => {
           ownerVal = ownerReq.result && ownerReq.result.value ? ownerReq.result.value : null;
         };
-        tx.oncomplete = () => resolve(activeVal || ownerVal || null);
-        tx.onerror = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
-    });
-
-    if (!targetUsername) return;
-
-    const pendingItems = await new Promise((resolve) => {
-      try {
-        const tx = db.transaction([OUTBOX_STORE, DELIVERED_STORE], 'readwrite');
-        const outbox = tx.objectStore(OUTBOX_STORE);
-        const delivered = tx.objectStore(DELIVERED_STORE);
-        const idx = outbox.index('by_recipient');
-        const req = idx.getAll(targetUsername);
-        const moved = [];
-        req.onsuccess = () => {
-          const rows = req.result || [];
-          for (const row of rows) {
-            if (row && !row.delivered) {
-              moved.push(row);
-              delivered.put(Object.assign({}, row, { ownerUsername: targetUsername, delivered: true }));
-              outbox.delete(row.id);
-            }
-          }
+        allDirReq.onsuccess = () => {
+          dirRows = allDirReq.result || [];
         };
-        tx.oncomplete = () => resolve(moved);
+        tx.oncomplete = () => {
+          const validDirSet = new Set(
+            dirRows.filter((u) => u && u.username).map((u) => u.username)
+          );
+          const primary = activeVal || ownerVal;
+          if (primary && (validDirSet.size === 0 || validDirSet.has(primary))) {
+            resolve([primary]);
+            return;
+          }
+          const localOwners = dirRows
+            .filter((u) => u && u.username && u.source !== 'remote')
+            .map((u) => u.username);
+          resolve(localOwners);
+        };
         tx.onerror = () => resolve([]);
       } catch {
         resolve([]);
       }
     });
 
-    if (!pendingItems || pendingItems.length === 0) return;
+    if (!candidateUsernames || candidateUsernames.length === 0) return;
 
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     let hasFocusedClient = false;
     for (const client of clients) {
       if (client.focused) hasFocusedClient = true;
-      client.postMessage({
-        type: 'MAILBOX_DELIVERED',
-        username: targetUsername,
-        count: pendingItems.length,
-      });
     }
 
-    if (
-      !hasFocusedClient &&
-      self.registration &&
-      typeof self.registration.showNotification === 'function' &&
-      typeof Notification !== 'undefined' &&
-      Notification.permission === 'granted'
-    ) {
-      const latest = pendingItems[pendingItems.length - 1];
-      const senderLabel = latest.fromDisplayName || `@${latest.fromUsername}`;
-      const body =
-        pendingItems.length > 1
-          ? `${pendingItems.length} new messages & photos delivered`
-          : latest.kind === 'image'
-            ? 'Sent you a photo'
-            : latest.text;
-
-      await self.registration.showNotification(senderLabel, {
-        body,
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
-        tag: `blinkqr-${targetUsername}`,
-        data: { url: '/' },
+    for (const targetUsername of candidateUsernames) {
+      const pendingItems = await new Promise((resolve) => {
+        try {
+          const tx = db.transaction([OUTBOX_STORE, DELIVERED_STORE], 'readwrite');
+          const outbox = tx.objectStore(OUTBOX_STORE);
+          const delivered = tx.objectStore(DELIVERED_STORE);
+          const idx = outbox.index('by_recipient');
+          const req = idx.getAll(targetUsername);
+          const moved = [];
+          req.onsuccess = () => {
+            const rows = req.result || [];
+            for (const row of rows) {
+              if (row && !row.delivered) {
+                moved.push(row);
+                delivered.put(Object.assign({}, row, { ownerUsername: targetUsername, delivered: true }));
+                outbox.delete(row.id);
+              }
+            }
+          };
+          tx.oncomplete = () => resolve(moved);
+          tx.onerror = () => resolve([]);
+        } catch {
+          resolve([]);
+        }
       });
+
+      if (!pendingItems || pendingItems.length === 0) continue;
+
+      for (const client of clients) {
+        client.postMessage({
+          type: 'MAILBOX_DELIVERED',
+          username: targetUsername,
+          count: pendingItems.length,
+        });
+      }
+
+      if (
+        !hasFocusedClient &&
+        self.registration &&
+        typeof self.registration.showNotification === 'function' &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        const latest = pendingItems[pendingItems.length - 1];
+        const senderLabel = latest.fromDisplayName || `@${latest.fromUsername}`;
+        const body =
+          pendingItems.length > 1
+            ? `${pendingItems.length} new messages & photos delivered`
+            : latest.kind === 'image'
+              ? 'Sent you a photo'
+              : latest.text;
+
+        await self.registration.showNotification(senderLabel, {
+          body,
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          tag: `blinkqr-${targetUsername}`,
+          data: { url: '/' },
+        });
+      }
     }
   } finally {
     db.close();

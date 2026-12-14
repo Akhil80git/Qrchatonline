@@ -1,4 +1,3 @@
-import Peer from 'peerjs';
 import type { GossipUserRecord, UserProfile } from '../types';
 import {
   removeDirectoryRecordFromIdb,
@@ -160,60 +159,6 @@ export function isUsernameRegisteredLocally(username: string): boolean {
   if (!clean) return false;
   const dir = loadDirectory();
   return Boolean(dir[clean]);
-}
-
-/**
- * Checks PeerJS public signaling to see if another active device on the network
- * currently holds this exact deterministic peerId (`bqr-u-<username>`).
- * Resolves `true` if available, `false` if already taken by another live peer.
- */
-export function probeRemoteUsernameAvailability(
-  username: string,
-  ownCurrentPeerId?: string | null
-): Promise<boolean> {
-  const clean = normalizeUsername(username);
-  if (!clean) return Promise.resolve(false);
-  const candidatePeerId = usernameToPeerId(clean);
-
-  if (ownCurrentPeerId && candidatePeerId === ownCurrentPeerId) {
-    return Promise.resolve(true);
-  }
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return Promise.resolve(true);
-  }
-
-  return new Promise((resolve) => {
-    let settled = false;
-    let probe: Peer | null = null;
-    const finish = (available: boolean) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      try {
-        probe?.removeAllListeners();
-        probe?.destroy();
-      } catch {
-        // Ignore cleanup errors
-      }
-      resolve(available);
-    };
-
-    const timer = window.setTimeout(() => finish(true), 2500);
-
-    try {
-      probe = new Peer(candidatePeerId);
-      probe.on('open', () => finish(true));
-      probe.on('error', (err) => {
-        if (err.type === 'unavailable-id') {
-          finish(false);
-        } else {
-          finish(true);
-        }
-      });
-    } catch {
-      finish(true);
-    }
-  });
 }
 
 export function openSyncBus(): BroadcastChannel | null {

@@ -395,12 +395,19 @@ function openMediaDb(): Promise<IDBDatabase | null> {
 }
 
 export async function persistMediaRecord(record: StoredMediaRecord): Promise<void> {
+  let cleanBlob = record.blob;
+  try {
+    const buf = await record.blob.arrayBuffer();
+    cleanBlob = new Blob([buf], { type: record.mime || record.blob.type || 'image/jpeg' });
+  } catch {
+    // Keep original blob if arrayBuffer fails
+  }
   const db = await openMediaDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(MEDIA_STORE_NAME, 'readwrite');
-      tx.objectStore(MEDIA_STORE_NAME).put(record);
+      tx.objectStore(MEDIA_STORE_NAME).put({ ...record, blob: cleanBlob });
       tx.oncomplete = () => {
         db.close();
         resolve();

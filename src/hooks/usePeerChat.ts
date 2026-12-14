@@ -75,6 +75,23 @@ const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
+function isConnHealthy(conn: DataConnection | undefined): boolean {
+  if (!conn || !conn.open) return false;
+  const dc = (conn as unknown as { dataChannel?: RTCDataChannel }).dataChannel;
+  if (dc && dc.readyState !== 'open') return false;
+  const pc = (conn as unknown as { peerConnection?: RTCPeerConnection }).peerConnection;
+  if (
+    pc &&
+    (pc.iceConnectionState === 'failed' ||
+      pc.iceConnectionState === 'closed' ||
+      pc.connectionState === 'failed' ||
+      pc.connectionState === 'closed')
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function usePeerChat({
   isInstalled,
   isGuestSession,
@@ -86,6 +103,9 @@ export function usePeerChat({
   onIncomingNotice,
 }: UsePeerChatOptions) {
   const canPersist = isInstalled || Boolean(currentUser);
+  const activeUsername = currentUser?.username ?? null;
+  const activeOwnerKey = activeUsername ? `u:${activeUsername}` : isInstalled ? 'pwa' : 'guest';
+
   const [guestPeerId, setGuestPeerId] = useState<string>(() =>
     loadOrCreateOwnPeerId(isGuestSession)
   );
@@ -98,13 +118,33 @@ export function usePeerChat({
     loadPreferredLanguage(canPersist) || (currentUser ? 'en' : null)
   );
   const [nodeStatus, setNodeStatus] = useState<NodeStatus>('initializing');
-  const [threads, setThreads] = useState<Record<string, ChatThread>>(() =>
-    currentUser
+  const [threadStore, setThreadStore] = useState<{
+    owner: string;
+    data: Record<string, ChatThread>;
+  }>(() => ({
+    owner: activeOwnerKey,
+    data: currentUser
       ? loadSavedThreads(currentUser.username)
       : isInstalled
         ? loadSavedThreads(null)
-        : {}
+        : {},
+  }));
+  const threads = threadStore.data;
+  const setThreads = useCallback(
+    (
+      updater:
+        | Record<string, ChatThread>
+        | ((prev: Record<string, ChatThread>) => Record<string, ChatThread>)
+    ) => {
+      setThreadStore((prev) => {
+        const nextData = typeof updater === 'function' ? updater(prev.data) : updater;
+        if (nextData === prev.data) return prev;
+        return { owner: prev.owner, data: nextData };
+      });
+    },
+    []
   );
+
   const [connectionStates, setConnectionStates] = useState<
     Record<string, PeerConnectionState>
   >({});
@@ -116,6 +156,7 @@ export function usePeerChat({
 
   const peerRef = useRef<Peer | null>(null);
   const connsRef = useRef<Map<string, DataConnection>>(new Map());
+  const connCreatedAtRef = useRef<WeakMap<DataConnection, number>>(new WeakMap());
   const pendingQueueRef = useRef<Map<string, WirePacket[]>>(new Map());
   const pendingImageQueueRef = useRef<
     Map<
@@ -144,9 +185,11 @@ export function usePeerChat({
       }
     >
   >(new Map());
-  const pendingDialRef = useRef<string | null>(null);
+  const pendingDialsRef = useRef<Set<string>>(new Set());
+  const unavailableRetryRef = useRef<number>(0);
   const typingTimersRef = useRef<Map<string, number>>(new Map());
   const activePeerRef = useRef<string | null>(activePeerId);
+  const activeOwnerKeyRef = useRef<string>(activeOwnerKey);
   const displayNameRef = useRef<string>(displayName);
   const preferredLangRef = useRef<string | null>(preferredLanguage);
   const isInstalledRef = useRef<boolean>(isInstalled);
@@ -160,6 +203,7 @@ export function usePeerChat({
   const getDirectorySnapshotRef = useRef(getDirectorySnapshot);
 
   activePeerRef.current = activePeerId;
+  activeOwnerKeyRef.current = activeOwnerKey;
   displayNameRef.current = currentUser?.displayName || displayName;
   preferredLangRef.current = preferredLanguage;
   isInstalledRef.current = isInstalled;
@@ -172,9 +216,8 @@ export function usePeerChat({
   onMergeUsersRef.current = onMergeUsers;
   getDirectorySnapshotRef.current = getDirectorySnapshot;
 
-  // Keep display name & language synced when active profile changes
-  const activeUsername = currentUser?.username ?? null;
-  const prevUsernameRef = useRef<string | null | undefined>(undefined);
+  // Keep display name, language & loaded threads synced cleanly when active profile changes
+  const prevOwnerKeyRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (currentUser) {
       setDisplayNameState(currentUser.displayName);
@@ -185,22 +228,25 @@ export function usePeerChat({
         savePreferredLanguage(savedLang, true);
       }
     }
-    if (prevUsernameRef.current !== undefined && prevUsernameRef.current !== activeUsername) {
+    if (prevOwnerKeyRef.current !== undefined && prevOwnerKeyRef.current !== activeOwnerKey) {
       pendingQueueRef.current.clear();
       pendingImageQueueRef.current.clear();
+      pendingDialsRef.current.clear();
       incomingMediaRef.current.clear();
+      unavailableRetryRef.current = 0;
       clearAllRuntimeMedia();
       setConnectionStates({});
       setTypingPeers({});
       setErrorHints({});
-      if (activeUsername) {
-        setThreads(loadSavedThreads(activeUsername));
-      } else {
-        setThreads(isInstalledRef.current ? loadSavedThreads(null) : {});
-      }
+      const nextThreads = activeUsername
+        ? loadSavedThreads(activeUsername)
+        : isInstalledRef.current
+          ? loadSavedThreads(null)
+          : {};
+      setThreadStore({ owner: activeOwnerKey, data: nextThreads });
     }
-    prevUsernameRef.current = activeUsername;
-  }, [activeUsername, currentUser]);
+    prevOwnerKeyRef.current = activeOwnerKey;
+  }, [activeOwnerKey, activeUsername, currentUser]);
 
   const setConnState = useCallback((peerId: string, state: PeerConnectionState) => {
     setConnectionStates((prev) => (prev[peerId] === state ? prev : { ...prev, [peerId]: state }));
@@ -298,28 +344,29 @@ export function usePeerChat({
     []
   );
 
-  // Persist thread history & chosen language whenever installed as PWA or signed into a user profile.
+  // Persist thread history & chosen language only when threadStore matches the active owner.
   useEffect(() => {
-    if (canPersist) {
-      if (!currentUser) {
-        saveOwnPeerId(ownPeerId);
-        if (displayName.trim()) {
-          saveDisplayName(displayName, false);
-        }
+    if (!canPersist) return;
+    if (threadStore.owner !== activeOwnerKey) return;
+    if (!activeUsername) {
+      saveOwnPeerId(ownPeerId);
+      if (displayName.trim()) {
+        saveDisplayName(displayName, false);
       }
-      if (preferredLanguage) {
-        savePreferredLanguage(preferredLanguage, true);
-      }
-      persistSavedThreads(threads, currentUser?.username);
     }
-  }, [canPersist, currentUser, threads, ownPeerId, displayName, preferredLanguage]);
+    if (preferredLanguage) {
+      savePreferredLanguage(preferredLanguage, true);
+    }
+    persistSavedThreads(threadStore.data, activeUsername);
+  }, [canPersist, activeOwnerKey, activeUsername, threadStore, ownPeerId, displayName, preferredLanguage]);
 
   // Hydrate full-resolution images from IndexedDB when running in persisted mode.
   useEffect(() => {
     if (!canPersist) return;
     let cancelled = false;
+    const startedOwnerKey = activeOwnerKey;
     void loadAllPersistedMedia().then((urlMap) => {
-      if (cancelled || urlMap.size === 0) return;
+      if (cancelled || urlMap.size === 0 || activeOwnerKeyRef.current !== startedOwnerKey) return;
       setThreads((prev) => {
         let changed = false;
         const next: Record<string, ChatThread> = {};
@@ -330,7 +377,7 @@ export function usePeerChat({
             const restoredUrl = urlMap.get(m.id);
             if (restoredUrl && m.imageUrl !== restoredUrl) {
               threadChanged = true;
-              return { ...m, imageUrl: restoredUrl, transferring: false };
+              return { ...m, imageUrl: restoredUrl, transferring: false, transferFailed: false };
             }
             return m;
           });
@@ -347,7 +394,7 @@ export function usePeerChat({
     return () => {
       cancelled = true;
     };
-  }, [canPersist, activeUsername]);
+  }, [canPersist, activeOwnerKey, setThreads]);
 
   // Deliver queued offline messages & images from recipient mailbox when online
   const deliverMailboxItems = useCallback(async () => {
@@ -355,8 +402,10 @@ export function usePeerChat({
     if (!user) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
+    const startedOwnerKey = activeOwnerKeyRef.current;
     const items = await drainPendingMailboxForUser(user.username);
     if (items.length === 0) return;
+    if (activeOwnerKeyRef.current !== startedOwnerKey) return;
 
     const targetLang = preferredLangRef.current;
     const ackedBySender = new Map<string, string[]>();
@@ -365,21 +414,26 @@ export function usePeerChat({
 
     for (const item of items) {
       let runtimeUrl: string | undefined;
-      if (item.kind === 'image' && item.blob instanceof Blob) {
-        runtimeUrl = registerRuntimeMedia(
-          item.id,
-          item.blob,
-          item.fileName || `blinkqr-${item.ts}.jpg`
-        );
-        void persistMediaRecord({
-          id: item.id,
-          peerId: item.fromPeerId,
-          ownerUsername: user.username,
-          blob: item.blob,
-          fileName: item.fileName || `blinkqr-${item.ts}.jpg`,
-          mime: item.mime || item.blob.type || 'image/jpeg',
-          ts: item.ts,
-        });
+      let imageBlob: Blob | undefined;
+      if (item.kind === 'image') {
+        if (item.imageData) {
+          imageBlob = new Blob([item.imageData], { type: item.mime || 'image/jpeg' });
+        } else if (item.blob instanceof Blob) {
+          imageBlob = item.blob;
+        }
+        if (imageBlob) {
+          const safeFileName = item.fileName || `blinkqr-${item.ts}.jpg`;
+          runtimeUrl = registerRuntimeMedia(item.id, imageBlob, safeFileName);
+          await persistMediaRecord({
+            id: item.id,
+            peerId: item.fromPeerId,
+            ownerUsername: user.username,
+            blob: imageBlob,
+            fileName: safeFileName,
+            mime: item.mime || imageBlob.type || 'image/jpeg',
+            ts: item.ts,
+          });
+        }
       }
 
       const senderPeerId = item.fromPeerId;
@@ -396,9 +450,37 @@ export function usePeerChat({
           updatedAt: item.ts,
           unread: 0,
         };
-        if (existing.messages.some((m) => m.id === item.id)) {
+        const existingMsg = existing.messages.find((m) => m.id === item.id);
+        if (existingMsg) {
+          if (
+            item.kind === 'image' &&
+            runtimeUrl &&
+            (existingMsg.transferring ||
+              existingMsg.transferFailed ||
+              !existingMsg.imageUrl ||
+              existingMsg.imageUrl === existingMsg.imageThumb)
+          ) {
+            return {
+              ...prev,
+              [senderPeerId]: {
+                ...existing,
+                messages: existing.messages.map((m) =>
+                  m.id === item.id
+                    ? {
+                        ...m,
+                        imageUrl: runtimeUrl,
+                        imageBytes: imageBlob?.size ?? m.imageBytes,
+                        transferring: false,
+                        transferFailed: false,
+                      }
+                    : m
+                ),
+              },
+            };
+          }
           return prev;
         }
+
         const nextMsg: ChatMessage =
           item.kind === 'image'
             ? {
@@ -413,7 +495,7 @@ export function usePeerChat({
                 imageMime: item.mime,
                 imageWidth: item.width,
                 imageHeight: item.height,
-                imageBytes: item.bytes,
+                imageBytes: item.bytes ?? imageBlob?.size,
                 transferring: false,
                 ts: item.ts,
               }
@@ -471,7 +553,7 @@ export function usePeerChat({
         fromUsername,
       });
     });
-  }, [runMessageTranslation]);
+  }, [runMessageTranslation, setThreads]);
 
   useEffect(() => {
     if (!activeUsername) return;
@@ -998,7 +1080,7 @@ export function usePeerChat({
         blob: Blob;
       }
     ) => {
-      if (!conn.open) {
+      if (!isConnHealthy(conn)) {
         const queued = pendingImageQueueRef.current.get(peerId) ?? [];
         queued.push(item);
         pendingImageQueueRef.current.set(peerId, queued);
@@ -1052,7 +1134,7 @@ export function usePeerChat({
           }
         }
 
-        if (!conn.open) {
+        if (!isConnHealthy(conn)) {
           const queued = pendingImageQueueRef.current.get(peerId) ?? [];
           queued.push(item);
           pendingImageQueueRef.current.set(peerId, queued);
@@ -1081,6 +1163,27 @@ export function usePeerChat({
           };
         });
       } catch {
+        if (!isConnHealthy(conn)) {
+          const queued = pendingImageQueueRef.current.get(peerId) ?? [];
+          if (!queued.some((q) => q.id === item.id)) {
+            queued.push(item);
+            pendingImageQueueRef.current.set(peerId, queued);
+          }
+          setThreads((prev) => {
+            const existing = prev[peerId];
+            if (!existing) return prev;
+            return {
+              ...prev,
+              [peerId]: {
+                ...existing,
+                messages: existing.messages.map((m) =>
+                  m.id === item.id ? { ...m, transferring: false, status: 'sending' } : m
+                ),
+              },
+            };
+          });
+          return;
+        }
         setThreads((prev) => {
           const existing = prev[peerId];
           if (!existing) return prev;
@@ -1096,7 +1199,7 @@ export function usePeerChat({
         });
       }
     },
-    [waitForChannelDrain]
+    [setThreads, waitForChannelDrain]
   );
 
   const enqueueImageTransfer = useCallback(
@@ -1118,10 +1221,12 @@ export function usePeerChat({
         .catch(() => {})
         .then(async () => {
           const conn = connsRef.current.get(peerId);
-          if (!conn || !conn.open) {
+          if (!conn || !isConnHealthy(conn)) {
             const queued = pendingImageQueueRef.current.get(peerId) ?? [];
-            queued.push(item);
-            pendingImageQueueRef.current.set(peerId, queued);
+            if (!queued.some((q) => q.id === item.id)) {
+              queued.push(item);
+              pendingImageQueueRef.current.set(peerId, queued);
+            }
             return;
           }
           await dispatchImagePayload(peerId, conn, item);
@@ -1134,12 +1239,24 @@ export function usePeerChat({
   const flushQueue = useCallback(
     (peerId: string, conn: DataConnection) => {
       const queued = pendingQueueRef.current.get(peerId);
-      if (queued && queued.length > 0 && conn.open) {
+      if (queued && queued.length > 0 && isConnHealthy(conn)) {
         pendingQueueRef.current.delete(peerId);
         const sentIds = new Set<string>();
+        const remaining: WirePacket[] = [];
         for (const pkt of queued) {
-          conn.send(pkt);
-          if (pkt.type === 'msg') sentIds.add(pkt.id);
+          try {
+            if (!isConnHealthy(conn)) {
+              remaining.push(pkt);
+              continue;
+            }
+            conn.send(pkt);
+            if (pkt.type === 'msg') sentIds.add(pkt.id);
+          } catch {
+            remaining.push(pkt);
+          }
+        }
+        if (remaining.length > 0) {
+          pendingQueueRef.current.set(peerId, remaining);
         }
         if (sentIds.size > 0) {
           setThreads((prev) => {
@@ -1159,14 +1276,14 @@ export function usePeerChat({
       }
 
       const queuedImages = pendingImageQueueRef.current.get(peerId);
-      if (queuedImages && queuedImages.length > 0 && conn.open) {
+      if (queuedImages && queuedImages.length > 0 && isConnHealthy(conn)) {
         pendingImageQueueRef.current.delete(peerId);
         for (const imgItem of queuedImages) {
           enqueueImageTransfer(peerId, imgItem);
         }
       }
     },
-    [enqueueImageTransfer]
+    [enqueueImageTransfer, setThreads]
   );
 
   const attachConnection = useCallback(
@@ -1179,16 +1296,22 @@ export function usePeerChat({
 
       const previous = connsRef.current.get(peerId);
       if (previous && previous !== conn) {
-        if (previous.open && !conn.open) {
-          // Keep the already-open channel if a duplicate arrives.
+        // Never let a stale/zombie connection block a fresh incoming dial from a reconnecting peer.
+        if (!isIncoming && isConnHealthy(previous)) {
           conn.close();
           return;
         }
         previous.removeAllListeners();
-        previous.close();
+        try {
+          previous.close();
+        } catch {
+          // Ignore close errors
+        }
       }
 
+      connCreatedAtRef.current.set(conn, Date.now());
       connsRef.current.set(peerId, conn);
+      pendingDialsRef.current.delete(peerId);
       ensureThread(peerId, remoteName);
       setErrorHints((prev) => {
         if (!prev[peerId]) return prev;
@@ -1196,38 +1319,7 @@ export function usePeerChat({
         delete copy[peerId];
         return copy;
       });
-      setConnState(peerId, conn.open ? 'connected' : 'connecting');
-
-      const onOpen = () => {
-        if (connsRef.current.get(peerId) !== conn) return;
-        setConnState(peerId, 'connected');
-        const hello: WirePacket = {
-          type: 'hello',
-          name: displayNameRef.current.trim(),
-          username: currentUserRef.current?.username,
-          lang: preferredLangRef.current || undefined,
-        };
-        conn.send(hello);
-        const snapshot = getDirectorySnapshotRef.current();
-        if (snapshot.length > 0) {
-          const syncPkt: WirePacket = {
-            type: 'directory-sync',
-            users: snapshot.slice(0, 200),
-          };
-          conn.send(syncPkt);
-        }
-        flushQueue(peerId, conn);
-      };
-
-      if (conn.open) {
-        onOpen();
-      } else {
-        conn.on('open', onOpen);
-      }
-
-      conn.on('data', (data) => {
-        handlePacket(peerId, conn, data);
-      });
+      setConnState(peerId, isConnHealthy(conn) ? 'connected' : 'connecting');
 
       const failIncompleteIncoming = () => {
         const failedIds = new Set<string>();
@@ -1254,13 +1346,76 @@ export function usePeerChat({
         }
       };
 
-      conn.on('close', () => {
+      const markClosed = () => {
         if (connsRef.current.get(peerId) !== conn) return;
         connsRef.current.delete(peerId);
         failIncompleteIncoming();
         setTypingIndicator(peerId, false);
         setConnState(peerId, 'disconnected');
+      };
+
+      // Monitor underlying RTCPeerConnection so half-open zombie connections tear down fast.
+      const attachPcWatcher = () => {
+        const pc = (conn as unknown as { peerConnection?: RTCPeerConnection }).peerConnection;
+        if (!pc) return;
+        const onPcChange = () => {
+          if (
+            pc.iceConnectionState === 'failed' ||
+            pc.iceConnectionState === 'closed' ||
+            pc.connectionState === 'failed' ||
+            pc.connectionState === 'closed'
+          ) {
+            pc.removeEventListener('iceconnectionstatechange', onPcChange);
+            pc.removeEventListener('connectionstatechange', onPcChange);
+            try {
+              conn.close();
+            } catch {
+              // Ignore
+            }
+            markClosed();
+          }
+        };
+        pc.addEventListener('iceconnectionstatechange', onPcChange);
+        pc.addEventListener('connectionstatechange', onPcChange);
+      };
+
+      const onOpen = () => {
+        if (connsRef.current.get(peerId) !== conn) return;
+        attachPcWatcher();
+        setConnState(peerId, 'connected');
+        const hello: WirePacket = {
+          type: 'hello',
+          name: displayNameRef.current.trim(),
+          username: currentUserRef.current?.username,
+          lang: preferredLangRef.current || undefined,
+        };
+        try {
+          conn.send(hello);
+          const snapshot = getDirectorySnapshotRef.current();
+          if (snapshot.length > 0) {
+            const syncPkt: WirePacket = {
+              type: 'directory-sync',
+              users: snapshot.slice(0, 200),
+            };
+            conn.send(syncPkt);
+          }
+        } catch {
+          // Will be handled by close/error if transport dropped immediately
+        }
+        flushQueue(peerId, conn);
+      };
+
+      if (isConnHealthy(conn)) {
+        onOpen();
+      } else {
+        conn.on('open', onOpen);
+      }
+
+      conn.on('data', (data) => {
+        handlePacket(peerId, conn, data);
       });
+
+      conn.on('close', markClosed);
 
       conn.on('error', () => {
         if (connsRef.current.get(peerId) !== conn) return;
@@ -1282,7 +1437,7 @@ export function usePeerChat({
         }
       }
     },
-    [ensureThread, flushQueue, handlePacket, setConnState, setTypingIndicator]
+    [ensureThread, flushQueue, handlePacket, setConnState, setThreads, setTypingIndicator]
   );
 
   const connectToPeer = useCallback(
@@ -1297,14 +1452,37 @@ export function usePeerChat({
       });
 
       const existing = connsRef.current.get(peerId);
-      if (existing && existing.open) {
+      if (existing && isConnHealthy(existing)) {
         setConnState(peerId, 'connected');
+        flushQueue(peerId, existing);
         return;
+      }
+
+      if (existing) {
+        const pc = (existing as unknown as { peerConnection?: RTCPeerConnection }).peerConnection;
+        const pcBad =
+          pc &&
+          (pc.iceConnectionState === 'failed' ||
+            pc.iceConnectionState === 'closed' ||
+            pc.connectionState === 'failed' ||
+            pc.connectionState === 'closed');
+        const createdAt = connCreatedAtRef.current.get(existing) ?? 0;
+        if (!existing.open && !pcBad && Date.now() - createdAt < 8000) {
+          setConnState(peerId, 'connecting');
+          return;
+        }
+        existing.removeAllListeners();
+        try {
+          existing.close();
+        } catch {
+          // Ignore close error on stale connection
+        }
+        connsRef.current.delete(peerId);
       }
 
       const peer = peerRef.current;
       if (!peer || peer.destroyed || !peer.open) {
-        pendingDialRef.current = peerId;
+        pendingDialsRef.current.add(peerId);
         setConnState(peerId, 'connecting');
         if (peer && !peer.destroyed && peer.disconnected && navigator.onLine) {
           try {
@@ -1317,7 +1495,7 @@ export function usePeerChat({
       }
 
       try {
-        pendingDialRef.current = null;
+        pendingDialsRef.current.delete(peerId);
         setConnState(peerId, 'connecting');
         const conn = peer.connect(peerId, {
           reliable: true,
@@ -1333,13 +1511,44 @@ export function usePeerChat({
         }));
       }
     },
-    [attachConnection, ensureThread, ownPeerId, setConnState]
+    [attachConnection, ensureThread, flushQueue, ownPeerId, setConnState]
   );
 
-  // Initialize PeerJS instance whenever ownPeerId changes.
+  const redialPendingPeers = useCallback(() => {
+    const peer = peerRef.current;
+    if (!peer || peer.destroyed || !peer.open || !navigator.onLine) return;
+    const targets = new Set<string>();
+    pendingDialsRef.current.forEach((pid) => targets.add(pid));
+    pendingQueueRef.current.forEach((pkts, pid) => {
+      if (pkts.length > 0) targets.add(pid);
+    });
+    pendingImageQueueRef.current.forEach((imgs, pid) => {
+      if (imgs.length > 0) targets.add(pid);
+    });
+    const currentActive = activePeerRef.current;
+    if (currentActive && currentActive !== ownPeerId) {
+      const existing = connsRef.current.get(currentActive);
+      if (!isConnHealthy(existing)) {
+        const hasPendingMsgs = threadsRef.current[currentActive]?.messages.some(
+          (m) => m.sender === 'me' && m.status === 'sending'
+        );
+        if (hasPendingMsgs) {
+          targets.add(currentActive);
+        }
+      }
+    }
+    targets.forEach((pid) => {
+      if (pid && pid !== ownPeerId) {
+        connectToPeer(pid);
+      }
+    });
+  }, [connectToPeer, ownPeerId]);
+
+  // Initialize PeerJS instance whenever ownPeerId or peerEpoch changes.
   useEffect(() => {
     let disposed = false;
     let reconnectTimer: number | null = null;
+    let unavailableTimer: number | null = null;
 
     setNodeStatus(navigator.onLine ? 'initializing' : 'offline');
 
@@ -1351,17 +1560,33 @@ export function usePeerChat({
 
     peer.on('open', () => {
       if (disposed) return;
+      unavailableRetryRef.current = 0;
       setNodeStatus('ready');
-      const queuedPeer = pendingDialRef.current;
-      if (queuedPeer && queuedPeer !== ownPeerId) {
-        pendingDialRef.current = null;
-        const conn = peer.connect(queuedPeer, {
+
+      const targets = new Set<string>(pendingDialsRef.current);
+      pendingDialsRef.current.clear();
+      pendingQueueRef.current.forEach((pkts, pid) => {
+        if (pkts.length > 0) targets.add(pid);
+      });
+      pendingImageQueueRef.current.forEach((imgs, pid) => {
+        if (imgs.length > 0) targets.add(pid);
+      });
+      if (activePeerRef.current && activePeerRef.current !== ownPeerId) {
+        targets.add(activePeerRef.current);
+      }
+
+      targets.forEach((targetId) => {
+        if (!targetId || targetId === ownPeerId) return;
+        const existing = connsRef.current.get(targetId);
+        if (isConnHealthy(existing)) return;
+        setConnState(targetId, 'connecting');
+        const conn = peer.connect(targetId, {
           reliable: true,
           serialization: 'json',
           metadata: { name: displayNameRef.current.trim() },
         });
         attachConnection(conn, false);
-      }
+      });
     });
 
     peer.on('connection', (conn) => {
@@ -1376,15 +1601,16 @@ export function usePeerChat({
       if (disposed) return;
       setNodeStatus(navigator.onLine ? 'initializing' : 'offline');
       if (navigator.onLine && !peer.destroyed) {
+        if (reconnectTimer) window.clearTimeout(reconnectTimer);
         reconnectTimer = window.setTimeout(() => {
           if (!disposed && !peer.destroyed && peer.disconnected) {
             try {
               peer.reconnect();
             } catch {
-              setNodeStatus('error');
+              setPeerEpoch((n) => n + 1);
             }
           }
-        }, 2500);
+        }, 2000);
       }
     });
 
@@ -1395,44 +1621,91 @@ export function usePeerChat({
         const targetId = match?.[1] || activePeerRef.current;
         if (targetId) {
           const existing = connsRef.current.get(targetId);
-          if (existing && !existing.open) {
+          if (existing && !isConnHealthy(existing)) {
             existing.removeAllListeners();
-            existing.close();
+            try {
+              existing.close();
+            } catch {
+              // Ignore
+            }
             connsRef.current.delete(targetId);
           }
           setConnState(targetId, 'disconnected');
+          const hasQueued =
+            Boolean(pendingQueueRef.current.get(targetId)?.length) ||
+            Boolean(pendingImageQueueRef.current.get(targetId)?.length);
           setErrorHints((prev) => ({
             ...prev,
-            [targetId]: 'This person is currently offline. Ask them to open BlinkQR and tap retry.',
+            [targetId]: hasQueued
+              ? 'Recipient is offline — messages & photos queued and will deliver when they come online.'
+              : 'This person is currently offline. Messages will queue for delivery.',
           }));
         }
         return;
       }
       if (err.type === 'unavailable-id') {
         if (currentUserRef.current) {
-          // Deterministic username peerId already occupied on signaling; retry softly later
-          setNodeStatus('error');
+          // Signaling server may take a moment to release deterministic username ID after account deletion/re-creation.
+          if (unavailableRetryRef.current < 6) {
+            const attempt = unavailableRetryRef.current;
+            unavailableRetryRef.current += 1;
+            setNodeStatus('initializing');
+            if (unavailableTimer) window.clearTimeout(unavailableTimer);
+            unavailableTimer = window.setTimeout(() => {
+              if (!disposed) {
+                setPeerEpoch((n) => n + 1);
+              }
+            }, 1000 + attempt * 800);
+          } else {
+            setNodeStatus('error');
+          }
           return;
         }
-        // Another tab holds this exact ID; assign a fresh one so signaling works cleanly.
+        // Guest mode: assign a fresh random ID so signaling works immediately.
         const fresh = generatePeerId(isGuestSession);
         if (!isGuestSession) saveOwnPeerId(fresh);
         setGuestPeerId(fresh);
         return;
       }
       if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error') {
-        setNodeStatus(navigator.onLine ? 'error' : 'offline');
+        if (navigator.onLine) {
+          setNodeStatus('initializing');
+          if (reconnectTimer) window.clearTimeout(reconnectTimer);
+          reconnectTimer = window.setTimeout(() => {
+            if (!disposed) {
+              if (!peer.destroyed && peer.disconnected) {
+                try {
+                  peer.reconnect();
+                  return;
+                } catch {
+                  // Recreate peer below
+                }
+              }
+              setPeerEpoch((n) => n + 1);
+            }
+          }, 3000);
+        } else {
+          setNodeStatus('offline');
+        }
       }
     });
 
     const handleOnline = () => {
-      if (!disposed && !peer.destroyed && peer.disconnected) {
-        setNodeStatus('initializing');
-        try {
-          peer.reconnect();
-        } catch {
-          setNodeStatus('error');
+      if (disposed) return;
+      if (!peer.destroyed) {
+        if (peer.disconnected) {
+          setNodeStatus('initializing');
+          try {
+            peer.reconnect();
+          } catch {
+            setPeerEpoch((n) => n + 1);
+          }
+        } else if (peer.open) {
+          setNodeStatus('ready');
+          redialPendingPeers();
         }
+      } else {
+        setPeerEpoch((n) => n + 1);
       }
     };
 
@@ -1452,20 +1725,39 @@ export function usePeerChat({
     return () => {
       disposed = true;
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (unavailableTimer) window.clearTimeout(unavailableTimer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('pagehide', handlePageHide);
       connsRef.current.forEach((c) => {
         c.removeAllListeners();
-        c.close();
+        try {
+          c.close();
+        } catch {
+          // Ignore
+        }
       });
       connsRef.current.clear();
       typingTimersRef.current.forEach((t) => window.clearTimeout(t));
       typingTimersRef.current.clear();
       peer.removeAllListeners();
+      try {
+        peer.disconnect();
+      } catch {
+        // Ignore
+      }
       peer.destroy();
       peerRef.current = null;
     };
-  }, [ownPeerId, peerEpoch, isGuestSession, attachConnection, setConnState]);
+  }, [ownPeerId, peerEpoch, isGuestSession, attachConnection, redialPendingPeers, setConnState]);
+
+  // Periodically retry dialing peers with unsent offline/P2P queued chats or images.
+  useEffect(() => {
+    if (nodeStatus !== 'ready') return;
+    const timer = window.setInterval(() => {
+      redialPendingPeers();
+    }, 4500);
+    return () => window.clearInterval(timer);
+  }, [nodeStatus, redialPendingPeers]);
 
   const sendMessage = useCallback(
     (peerId: string, rawInput: string) => {
@@ -1476,7 +1768,7 @@ export function usePeerChat({
       const id = generateMessageId();
       const ts = Date.now();
       const conn = connsRef.current.get(peerId);
-      const isOpen = Boolean(conn && conn.open);
+      const isOpen = Boolean(conn && isConnHealthy(conn));
 
       const newMsg: ChatMessage = {
         id,
@@ -1519,44 +1811,49 @@ export function usePeerChat({
         lang: targetLang,
       };
 
-      if (conn && conn.open) {
-        conn.send(packet);
-      } else {
-        const list = pendingQueueRef.current.get(peerId) ?? [];
-        list.push(packet);
-        pendingQueueRef.current.set(peerId, list);
-
-        // Queue into independent recipient mailbox so delivery works even if recipient is offline
-        // and even if the sender later deletes their own account before recipient comes online.
-        const targetUsername =
-          threadsRef.current[peerId]?.peerUsername || peerIdToUsername(peerId);
-        const senderUser = currentUserRef.current;
-        if (targetUsername && senderUser) {
-          void enqueueMailboxItem({
-            id,
+      // Always persist to the independent recipient mailbox when targeting a @username user;
+      // live WebRTC ack removes it via removeOutboxItemById once confirmed delivered.
+      const targetUsername =
+        threadsRef.current[peerId]?.peerUsername || peerIdToUsername(peerId);
+      const senderUser = currentUserRef.current;
+      if (targetUsername && senderUser) {
+        void enqueueMailboxItem({
+          id,
+          toUsername: targetUsername,
+          toPeerId: peerId,
+          fromUsername: senderUser.username,
+          fromDisplayName: senderUser.displayName,
+          fromPeerId: ownPeerId,
+          fromLang: targetLang,
+          kind: 'text',
+          text: rawText,
+          ts,
+          delivered: false,
+        }).then(() => {
+          postSyncBusEvent({
+            type: 'mailbox-updated',
             toUsername: targetUsername,
-            toPeerId: peerId,
             fromUsername: senderUser.username,
-            fromDisplayName: senderUser.displayName,
-            fromPeerId: ownPeerId,
-            fromLang: targetLang,
-            kind: 'text',
-            text: rawText,
             ts,
-            delivered: false,
-          }).then(() => {
-            postSyncBusEvent({
-              type: 'mailbox-updated',
-              toUsername: targetUsername,
-              fromUsername: senderUser.username,
-              ts,
-            });
           });
-        }
-        connectToPeer(peerId);
+        });
       }
+
+      if (conn && isOpen) {
+        try {
+          conn.send(packet);
+          return;
+        } catch {
+          // Fall through to queue + redial if transport failed on send
+        }
+      }
+
+      const list = pendingQueueRef.current.get(peerId) ?? [];
+      list.push(packet);
+      pendingQueueRef.current.set(peerId, list);
+      connectToPeer(peerId);
     },
-    [connectToPeer, ownPeerId, runMessageTranslation]
+    [connectToPeer, ownPeerId, runMessageTranslation, setThreads]
   );
 
   const setPreferredLanguage = useCallback(
@@ -1574,7 +1871,7 @@ export function usePeerChat({
         lang: valid,
       };
       connsRef.current.forEach((conn) => {
-        if (conn.open) conn.send(hello);
+        if (isConnHealthy(conn)) conn.send(hello);
       });
 
       const currentPeer = activePeerRef.current;
@@ -1603,13 +1900,19 @@ export function usePeerChat({
       );
       if (imageFiles.length === 0) return;
 
+      const senderSnapshot = currentUserRef.current;
+      const senderPeerIdSnapshot = ownPeerId;
+      const senderLangSnapshot = preferredLangRef.current || undefined;
+      const targetUsernameSnapshot =
+        threadsRef.current[peerId]?.peerUsername || peerIdToUsername(peerId);
+      const canPersistSnapshot = canPersistRef.current;
+
       const conn = connsRef.current.get(peerId);
-      const isOpen = Boolean(conn && conn.open);
-      if (!isOpen) {
+      if (!isConnHealthy(conn)) {
         connectToPeer(peerId);
       }
 
-      // Parallelize decoding/compression (2 workers) while committing in original selection order.
+      // Parallelize decoding/compression (2 workers) while committing & writing to IndexedDB in order.
       const preparedSlots = new Array<Awaited<ReturnType<typeof prepareImageForSend>> | null>(
         imageFiles.length
       ).fill(null);
@@ -1617,8 +1920,9 @@ export function usePeerChat({
       let nextCommit = 0;
       let cursor = 0;
       const baseTs = Date.now();
+      let commitChain = Promise.resolve();
 
-      const flushOrderedCommits = () => {
+      const processOrderedCommits = async () => {
         while (nextCommit < imageFiles.length) {
           if (failedSlots[nextCommit]) {
             nextCommit += 1;
@@ -1627,15 +1931,18 @@ export function usePeerChat({
           const prep = preparedSlots[nextCommit];
           if (!prep) break;
 
+          const slotIndex = nextCommit;
+          nextCommit += 1;
+
           const id = generateMessageId();
-          const ts = baseTs + nextCommit;
+          const ts = baseTs + slotIndex;
           const runtimeUrl = registerRuntimeMedia(id, prep.blob, prep.fileName);
 
-          if (canPersistRef.current) {
-            void persistMediaRecord({
+          if (canPersistSnapshot) {
+            await persistMediaRecord({
               id,
               peerId,
-              ownerUsername: currentUserRef.current?.username,
+              ownerUsername: senderSnapshot?.username,
               blob: prep.blob,
               fileName: prep.fileName,
               mime: prep.mime,
@@ -1644,7 +1951,7 @@ export function usePeerChat({
           }
 
           const activeConn = connsRef.current.get(peerId);
-          const openNow = Boolean(activeConn && activeConn.open);
+          const openNow = isConnHealthy(activeConn);
           const newMsg: ChatMessage = {
             id,
             sender: 'me',
@@ -1682,39 +1989,35 @@ export function usePeerChat({
             };
           });
 
-          if (!openNow) {
-            const targetUsername =
-              threadsRef.current[peerId]?.peerUsername || peerIdToUsername(peerId);
-            const senderUser = currentUserRef.current;
-            if (targetUsername && senderUser) {
-              void enqueueMailboxItem({
-                id,
-                toUsername: targetUsername,
-                toPeerId: peerId,
-                fromUsername: senderUser.username,
-                fromDisplayName: senderUser.displayName,
-                fromPeerId: ownPeerId,
-                fromLang: preferredLangRef.current || undefined,
-                kind: 'image',
-                text: 'Photo',
-                fileName: prep.fileName,
-                mime: prep.mime,
-                width: prep.width,
-                height: prep.height,
-                thumb: prep.thumbDataUrl,
-                blob: prep.blob,
-                bytes: prep.blob.size,
-                ts,
-                delivered: false,
-              }).then(() => {
-                postSyncBusEvent({
-                  type: 'mailbox-updated',
-                  toUsername: targetUsername,
-                  fromUsername: senderUser.username,
-                  ts,
-                });
-              });
-            }
+          // Always await writing image ArrayBuffer into independent recipient mailbox;
+          // live WebRTC ack removes it via removeOutboxItemById once recipient confirms.
+          if (targetUsernameSnapshot && senderSnapshot) {
+            await enqueueMailboxItem({
+              id,
+              toUsername: targetUsernameSnapshot,
+              toPeerId: peerId,
+              fromUsername: senderSnapshot.username,
+              fromDisplayName: senderSnapshot.displayName,
+              fromPeerId: senderPeerIdSnapshot,
+              fromLang: senderLangSnapshot,
+              kind: 'image',
+              text: 'Photo',
+              fileName: prep.fileName,
+              mime: prep.mime,
+              width: prep.width,
+              height: prep.height,
+              thumb: prep.thumbDataUrl,
+              blob: prep.blob,
+              bytes: prep.blob.size,
+              ts,
+              delivered: false,
+            });
+            postSyncBusEvent({
+              type: 'mailbox-updated',
+              toUsername: targetUsernameSnapshot,
+              fromUsername: senderSnapshot.username,
+              ts,
+            });
           }
 
           enqueueImageTransfer(peerId, {
@@ -1727,9 +2030,11 @@ export function usePeerChat({
             thumb: prep.thumbDataUrl,
             blob: prep.blob,
           });
-
-          nextCommit += 1;
         }
+      };
+
+      const scheduleCommits = () => {
+        commitChain = commitChain.then(processOrderedCommits);
       };
 
       const runWorker = async () => {
@@ -1741,14 +2046,15 @@ export function usePeerChat({
           } catch {
             failedSlots[idx] = true;
           }
-          flushOrderedCommits();
+          scheduleCommits();
         }
       };
 
       const workers = Math.min(2, imageFiles.length);
       await Promise.all(Array.from({ length: workers }, () => runWorker()));
+      await commitChain;
     },
-    [connectToPeer, enqueueImageTransfer, ownPeerId]
+    [connectToPeer, enqueueImageTransfer, ownPeerId, setThreads]
   );
 
   const saveImageMessage = useCallback(async (peerId: string, messageId: string) => {
@@ -1804,7 +2110,7 @@ export function usePeerChat({
 
   const sendTyping = useCallback((peerId: string, active: boolean) => {
     const conn = connsRef.current.get(peerId);
-    if (conn && conn.open) {
+    if (conn && isConnHealthy(conn)) {
       const packet: WirePacket = { type: 'typing', active };
       conn.send(packet);
     }
@@ -1829,12 +2135,12 @@ export function usePeerChat({
 
     if (forEveryone) {
       const conn = connsRef.current.get(peerId);
-      if (conn && conn.open) {
+      if (conn && isConnHealthy(conn)) {
         const packet: WirePacket = { type: 'delete', id: messageId };
         conn.send(packet);
       }
     }
-  }, []);
+  }, [setThreads]);
 
   const clearMessages = useCallback((peerId: string, forBoth: boolean) => {
     const existingThread = threadsRef.current[peerId];
@@ -1863,12 +2169,12 @@ export function usePeerChat({
 
     if (forBoth) {
       const conn = connsRef.current.get(peerId);
-      if (conn && conn.open) {
+      if (conn && isConnHealthy(conn)) {
         const packet: WirePacket = { type: 'clear' };
         conn.send(packet);
       }
     }
-  }, []);
+  }, [setThreads]);
 
   const deleteThread = useCallback((peerId: string) => {
     const existingThread = threadsRef.current[peerId];
@@ -1887,6 +2193,7 @@ export function usePeerChat({
     }
     pendingQueueRef.current.delete(peerId);
     pendingImageQueueRef.current.delete(peerId);
+    pendingDialsRef.current.delete(peerId);
     setConnectionStates((prev) => {
       const copy = { ...prev };
       delete copy[peerId];
@@ -1907,13 +2214,14 @@ export function usePeerChat({
       delete copy[peerId];
       return copy;
     });
-  }, []);
+  }, [setThreads]);
 
   const clearAllThreads = useCallback(() => {
     connsRef.current.forEach((c) => c.close());
     connsRef.current.clear();
     pendingQueueRef.current.clear();
     pendingImageQueueRef.current.clear();
+    pendingDialsRef.current.clear();
     clearAllRuntimeMedia();
     if (currentUserRef.current) {
       void clearPersistedMediaForOwner(currentUserRef.current.username);
@@ -1926,7 +2234,7 @@ export function usePeerChat({
     setTypingPeers({});
     setErrorHints({});
     setThreads({});
-  }, []);
+  }, [setThreads]);
 
   const setDisplayName = useCallback(
     (nextName: string) => {
@@ -1940,7 +2248,7 @@ export function usePeerChat({
         lang: preferredLangRef.current || undefined,
       };
       connsRef.current.forEach((conn) => {
-        if (conn.open) conn.send(packet);
+        if (isConnHealthy(conn)) conn.send(packet);
       });
     },
     [isGuestSession]
@@ -1957,6 +2265,7 @@ export function usePeerChat({
   }, []);
 
   const retryNode = useCallback(() => {
+    unavailableRetryRef.current = 0;
     const peer = peerRef.current;
     if (peer && !peer.destroyed && peer.disconnected) {
       setNodeStatus('initializing');
