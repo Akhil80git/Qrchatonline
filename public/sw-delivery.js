@@ -1,0 +1,171 @@
+// Background offline delivery script loaded by the BlinkQR Workbox Service Worker.
+// Runs in the background on sync / periodicsync / wake to deliver queued chats & images
+// to the recipient even before they open the app.
+
+const MAILBOX_DB = 'blinkqr_mailbox_v1';
+const OUTBOX_STORE = 'outbox_items';
+const DELIVERED_STORE = 'delivered_inbox';
+const DEVICE_STATE_STORE = 'device_state';
+
+function openSwDb() {
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(MAILBOX_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(OUTBOX_STORE)) {
+          const outbox = db.createObjectStore(OUTBOX_STORE, { keyPath: 'id' });
+          outbox.createIndex('by_recipient', 'toUsername', { unique: false });
+          outbox.createIndex('by_sender', 'fromUsername', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(DELIVERED_STORE)) {
+          const delivered = db.createObjectStore(DELIVERED_STORE, { keyPath: 'id' });
+          delivered.createIndex('by_owner', 'ownerUsername', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('directory')) {
+          db.createObjectStore('directory', { keyPath: 'username' });
+        }
+        if (!db.objectStoreNames.contains(DEVICE_STATE_STORE)) {
+          db.createObjectStore(DEVICE_STATE_STORE, { keyPath: 'key' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function processPendingDeliveries() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+  const db = await openSwDb();
+  if (!db) return;
+
+  try {
+    const targetUsername = await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(DEVICE_STATE_STORE, 'readonly');
+        const store = tx.objectStore(DEVICE_STATE_STORE);
+        const activeReq = store.get('activeUsername');
+        const ownerReq = store.get('lastOwnerUsername');
+        let activeVal = null;
+        let ownerVal = null;
+        activeReq.onsuccess = () => {
+          activeVal = activeReq.result && activeReq.result.value ? activeReq.result.value : null;
+        };
+        ownerReq.onsuccess = () => {
+          ownerVal = ownerReq.result && ownerReq.result.value ? ownerReq.result.value : null;
+        };
+        tx.oncomplete = () => resolve(activeVal || ownerVal || null);
+        tx.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+
+    if (!targetUsername) return;
+
+    const pendingItems = await new Promise((resolve) => {
+      try {
+        const tx = db.transaction([OUTBOX_STORE, DELIVERED_STORE], 'readwrite');
+        const outbox = tx.objectStore(OUTBOX_STORE);
+        const delivered = tx.objectStore(DELIVERED_STORE);
+        const idx = outbox.index('by_recipient');
+        const req = idx.getAll(targetUsername);
+        const moved = [];
+        req.onsuccess = () => {
+          const rows = req.result || [];
+          for (const row of rows) {
+            if (row && !row.delivered) {
+              moved.push(row);
+              delivered.put(Object.assign({}, row, { ownerUsername: targetUsername, delivered: true }));
+              outbox.delete(row.id);
+            }
+          }
+        };
+        tx.oncomplete = () => resolve(moved);
+        tx.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
+
+    if (!pendingItems || pendingItems.length === 0) return;
+
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    let hasFocusedClient = false;
+    for (const client of clients) {
+      if (client.focused) hasFocusedClient = true;
+      client.postMessage({
+        type: 'MAILBOX_DELIVERED',
+        username: targetUsername,
+        count: pendingItems.length,
+      });
+    }
+
+    if (
+      !hasFocusedClient &&
+      self.registration &&
+      typeof self.registration.showNotification === 'function' &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+    ) {
+      const latest = pendingItems[pendingItems.length - 1];
+      const senderLabel = latest.fromDisplayName || `@${latest.fromUsername}`;
+      const body =
+        pendingItems.length > 1
+          ? `${pendingItems.length} new messages & photos delivered`
+          : latest.kind === 'image'
+            ? 'Sent you a photo'
+            : latest.text;
+
+      await self.registration.showNotification(senderLabel, {
+        body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        tag: `blinkqr-${targetUsername}`,
+        data: { url: '/' },
+      });
+    }
+  } finally {
+    db.close();
+  }
+}
+
+self.addEventListener('sync', (event) => {
+  if (event.tag === 'blinkqr-deliver-mailbox') {
+    event.waitUntil(processPendingDeliveries());
+  }
+});
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag === 'blinkqr-deliver-mailbox') {
+    event.waitUntil(processPendingDeliveries());
+  }
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'CHECK_MAILBOX') {
+    event.waitUntil(processPendingDeliveries());
+  }
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ('focus' in client) {
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow('/');
+      }
+      return undefined;
+    })
+  );
+});
