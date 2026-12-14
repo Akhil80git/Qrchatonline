@@ -890,44 +890,51 @@ export async function fetchPushSubscriptionFromGun(
   if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
 
   const cached = pushSubCache.get(clean);
-  if (cached && Date.now() - cached.fetchedAt < 60_000) {
+  if (cached && cached.sub && Date.now() - cached.fetchedAt < 60_000) {
     return cached.sub;
   }
 
-  await ensureRelayConnected(1000);
+  await ensureRelayConnected(1800);
   return new Promise<StoredPushSubscription | null>((resolve) => {
     let settled = false;
-    const finish = (val: StoredPushSubscription | null) => {
+    let sub: { off?: () => void } | undefined;
+    const finish = (val: StoredPushSubscription | null, shouldCache: boolean) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
-      pushSubCache.set(clean, { sub: val, fetchedAt: Date.now() });
+      try {
+        sub?.off?.();
+      } catch {
+        // Ignore off error
+      }
+      if (shouldCache) {
+        pushSubCache.set(clean, { sub: val, fetchedAt: Date.now() });
+      }
       resolve(val);
     };
-    const timer = window.setTimeout(() => finish(null), 1300);
+    const timer = window.setTimeout(() => finish(null, false), 2400);
+
+    const handleRaw = (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return;
+      const rec = raw as Record<string, unknown>;
+      if (rec.active === false) {
+        finish(null, true);
+        return;
+      }
+      const endpoint = typeof rec.endpoint === 'string' ? rec.endpoint.trim() : '';
+      const p256dh = typeof rec.p256dh === 'string' ? rec.p256dh.trim() : '';
+      const auth = typeof rec.auth === 'string' ? rec.auth.trim() : '';
+      if (endpoint && p256dh && auth) {
+        finish({ endpoint, keys: { p256dh, auth } }, true);
+      }
+    };
 
     try {
-      getGunRoot()
-        .get('pushsubs')
-        .get(clean)
-        .once((raw: unknown) => {
-          if (!raw || typeof raw !== 'object') return;
-          const rec = raw as Record<string, unknown>;
-          if (rec.active === false) {
-            finish(null);
-            return;
-          }
-          const endpoint = typeof rec.endpoint === 'string' ? rec.endpoint.trim() : '';
-          const p256dh = typeof rec.p256dh === 'string' ? rec.p256dh.trim() : '';
-          const auth = typeof rec.auth === 'string' ? rec.auth.trim() : '';
-          if (endpoint && p256dh && auth) {
-            finish({ endpoint, keys: { p256dh, auth } });
-          } else {
-            finish(null);
-          }
-        });
+      const node = getGunRoot().get('pushsubs').get(clean);
+      sub = node.on(handleRaw) as unknown as { off?: () => void } | undefined;
+      node.once(handleRaw);
     } catch {
-      finish(null);
+      finish(null, false);
     }
   });
 }
@@ -972,14 +979,14 @@ export function publishPushAllowToGun(
       const pairHash = await computePushPairHash(rec, snd);
       pushAllowCache.set(pairHash, { allowed, fetchedAt: Date.now() });
       if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
-      await ensureRelayConnected(1200);
+      await ensureRelayConnected(2000);
       await gunPutWithTimeout(
         getGunRoot().get('pushallow').get(pairHash),
         {
           allowed,
           updatedAt: Date.now(),
         },
-        900
+        1100
       );
       return true;
     })()
@@ -997,33 +1004,49 @@ export async function isRemotePushAllowedInGun(
 
   const pairHash = await computePushPairHash(rec, snd);
   const cached = pushAllowCache.get(pairHash);
-  if (cached && Date.now() - cached.fetchedAt < 15_000) {
-    return cached.allowed;
+  if (cached) {
+    const ttl = cached.allowed ? 25_000 : 4_000;
+    if (Date.now() - cached.fetchedAt < ttl) {
+      return cached.allowed;
+    }
   }
 
-  await ensureRelayConnected(1000);
+  await ensureRelayConnected(1800);
   return new Promise<boolean>((resolve) => {
     let settled = false;
-    const finish = (val: boolean) => {
+    let sub: { off?: () => void } | undefined;
+    const finish = (val: boolean, shouldCache: boolean) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
-      pushAllowCache.set(pairHash, { allowed: val, fetchedAt: Date.now() });
+      try {
+        sub?.off?.();
+      } catch {
+        // Ignore off error
+      }
+      if (shouldCache) {
+        pushAllowCache.set(pairHash, { allowed: val, fetchedAt: Date.now() });
+      }
       resolve(val);
     };
-    const timer = window.setTimeout(() => finish(false), 1100);
+    const timer = window.setTimeout(() => finish(false, false), 2200);
+
+    const handleRaw = (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return;
+      const val = (raw as { allowed?: unknown }).allowed;
+      if (val === true) {
+        finish(true, true);
+      } else if (val === false) {
+        finish(false, true);
+      }
+    };
 
     try {
-      getGunRoot()
-        .get('pushallow')
-        .get(pairHash)
-        .once((raw: unknown) => {
-          if (!raw || typeof raw !== 'object') return;
-          const allowed = (raw as { allowed?: unknown }).allowed === true;
-          finish(allowed);
-        });
+      const node = getGunRoot().get('pushallow').get(pairHash);
+      sub = node.on(handleRaw) as unknown as { off?: () => void } | undefined;
+      node.once(handleRaw);
     } catch {
-      finish(false);
+      finish(false, false);
     }
   });
 }

@@ -167,27 +167,38 @@ async function processPendingDeliveries() {
         typeof Notification !== 'undefined' &&
         Notification.permission === 'granted'
       ) {
-        const latest = allowedItems[allowedItems.length - 1];
-        const senderLabel = latest.fromDisplayName || `@${latest.fromUsername}`;
-        const body =
-          allowedItems.length > 1
-            ? `${allowedItems.length} new messages & photos delivered`
-            : latest.kind === 'image'
-              ? 'Sent you a photo'
-              : latest.text;
+        // Group notifications per sender so EVERY enabled contact gets their own tray notification
+        const bySender = new Map();
+        for (const row of allowedItems) {
+          const senderKey = row.fromPeerId || row.fromUsername || targetUsername;
+          const bucket = bySender.get(senderKey) || [];
+          bucket.push(row);
+          bySender.set(senderKey, bucket);
+        }
 
-        await self.registration.showNotification(senderLabel, {
-          body,
-          icon: '/pwa-192x192.png',
-          badge: '/pwa-192x192.png',
-          tag: `blinkqr-chat-${latest.fromPeerId || targetUsername}`,
-          renotify: true,
-          vibrate: [160, 70, 160],
-          data: {
-            url: latest.fromPeerId ? `/?openChat=${encodeURIComponent(latest.fromPeerId)}` : '/',
-            peerId: latest.fromPeerId || null,
-          },
-        });
+        for (const [senderKey, list] of bySender.entries()) {
+          const latest = list[list.length - 1];
+          const senderLabel = latest.fromDisplayName || `@${latest.fromUsername}`;
+          const body =
+            list.length > 1
+              ? `${list.length} new messages & photos`
+              : latest.kind === 'image'
+                ? 'Sent you a photo'
+                : latest.text;
+
+          await self.registration.showNotification(senderLabel, {
+            body,
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-192x192.png',
+            tag: `blinkqr-chat-${senderKey}`,
+            renotify: true,
+            vibrate: [160, 70, 160],
+            data: {
+              url: latest.fromPeerId ? `/?openChat=${encodeURIComponent(latest.fromPeerId)}` : '/',
+              peerId: latest.fromPeerId || null,
+            },
+          });
+        }
       }
     }
   } finally {
@@ -261,8 +272,10 @@ self.addEventListener('push', (event) => {
       const title = typeof data.title === 'string' && data.title ? data.title : 'BlinkQR';
       const body = typeof data.body === 'string' && data.body ? data.body : 'New message received';
       const peerId = typeof data.peerId === 'string' && data.peerId ? data.peerId : null;
+      const fromUsername =
+        typeof data.fromUsername === 'string' && data.fromUsername ? data.fromUsername : null;
 
-      if (peerId && !isSwPeerAllowed(allowedNotifPeers, peerId, null)) {
+      if ((peerId || fromUsername) && !isSwPeerAllowed(allowedNotifPeers, peerId, fromUsername)) {
         return;
       }
 

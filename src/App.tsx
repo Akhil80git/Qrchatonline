@@ -121,7 +121,7 @@ export default function App() {
     if (initialTarget?.peerId) return initialTarget.peerId;
     if (typeof window !== 'undefined') {
       const openChatParam = new URLSearchParams(window.location.search).get('openChat');
-      if (openChatParam) return openChatParam.trim().toLowerCase();
+      if (openChatParam) return openChatParam.trim();
     }
     return null;
   });
@@ -765,6 +765,7 @@ export default function App() {
           {/* Full-Page 1-on-1 Chat View */}
           {activeThread && (
             <ChatRoomView
+              key={activeThread.peerId}
               thread={activeThread}
               myLanguage={preferredLanguage}
               viewerLabel={currentUser?.username || displayName || undefined}

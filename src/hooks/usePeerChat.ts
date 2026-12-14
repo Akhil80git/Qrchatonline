@@ -715,7 +715,17 @@ export function usePeerChat({
     const unsent = await listOutboxItemsBySender(user.username);
     if (unsent.length === 0) return;
     for (const item of unsent) {
-      await pushMailboxItemToGun(item);
+      const ok = await pushMailboxItemToGun(item);
+      if (ok && item.toUsername && item.fromUsername) {
+        void sendRemoteWebPush({
+          toUsername: item.toUsername,
+          fromUsername: item.fromUsername,
+          title: item.fromDisplayName || `@${item.fromUsername}`,
+          body: item.kind === 'image' ? 'Sent you a photo' : item.text,
+          peerId: item.fromPeerId,
+          kind: item.kind,
+        });
+      }
     }
   }, []);
 
@@ -869,6 +879,9 @@ export function usePeerChat({
       void deliverMailboxItems();
       void flushLocalOutboxToGun();
       syncAllAllowedPeersToGun(activeUsername);
+      if (isNotificationsActive()) {
+        void ensureWebPushSubscription(activeUsername);
+      }
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -1811,15 +1824,12 @@ export function usePeerChat({
         }));
       });
 
-      if (isIncoming) {
-        if (!activePeerRef.current) {
-          onAutoOpenRef.current(peerId);
-        } else if (
-          activePeerRef.current !== peerId &&
-          isPeerNotificationAllowed(currentUserRef.current?.username ?? null, peerId)
-        ) {
-          onIncomingNoticeRef.current(peerId, remoteName || defaultPeerLabel(peerId));
-        }
+      if (
+        isIncoming &&
+        activePeerRef.current !== peerId &&
+        isPeerNotificationAllowed(currentUserRef.current?.username ?? null, peerId)
+      ) {
+        onIncomingNoticeRef.current(peerId, remoteName || defaultPeerLabel(peerId));
       }
     },
     [ensureThread, flushQueue, handlePacket, setConnState, setThreads, setTypingIndicator]

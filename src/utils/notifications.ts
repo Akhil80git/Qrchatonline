@@ -206,9 +206,17 @@ export function syncAllAllowedPeersToGun(ownerUsername?: string | null): void {
     const inferred = peerIdToUsername(pid);
     if (inferred) targetUsers.add(inferred);
   }
-  targetUsers.forEach((u) => {
-    void publishPushAllowToGun(cleanOwner, u, true);
-  });
+  const list = Array.from(targetUsers);
+  if (list.length === 0) return;
+
+  void (async () => {
+    const BATCH = 4;
+    for (let i = 0; i < list.length; i += BATCH) {
+      await Promise.all(
+        list.slice(i, i + BATCH).map((u) => publishPushAllowToGun(cleanOwner, u, true))
+      );
+    }
+  })();
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -364,6 +372,7 @@ export async function sendRemoteWebPush(params: {
           title: params.title,
           body: params.kind === 'image' ? 'Sent you a photo' : params.body,
           peerId: params.peerId,
+          fromUsername: cleanFrom,
           kind: params.kind,
         },
       }),

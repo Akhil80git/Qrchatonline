@@ -114,6 +114,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     title?: unknown;
     body?: unknown;
     peerId?: unknown;
+    fromUsername?: unknown;
     kind?: unknown;
   };
   const title =
@@ -129,12 +130,15 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         : 'New message received';
   const rawPeerId = typeof rawPayload.peerId === 'string' ? rawPayload.peerId.trim() : '';
   const peerId = /^[a-zA-Z0-9_-]{4,48}$/.test(rawPeerId) ? rawPeerId : undefined;
+  const rawFromUser =
+    typeof rawPayload.fromUsername === 'string' ? rawPayload.fromUsername.trim().toLowerCase() : '';
+  const fromUsername = /^[a-z0-9_]{3,24}$/.test(rawFromUser) ? rawFromUser : undefined;
 
   try {
     setVapidDetails(subject, publicKey, privateKey);
     await sendNotification(
       { endpoint, keys: { p256dh, auth } },
-      JSON.stringify({ title, body: textBody, peerId, kind }),
+      JSON.stringify({ title, body: textBody, peerId, fromUsername, kind }),
       { TTL: 86_400, urgency: 'high' }
     );
     sendJson(res, 200, { ok: true });
