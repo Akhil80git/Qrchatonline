@@ -8,6 +8,15 @@ import {
   setDeviceActiveUserForWorker,
 } from '../utils/mailboxStorage';
 import {
+  checkRemoteUsernameExists,
+  clearInboxInGun,
+  flushPendingGunWrites,
+  forceGunReconnect,
+  publishUserToGun,
+  removeUserFromGun,
+  subscribeGlobalDirectory,
+} from '../utils/gunRelay';
+import {
   loadActiveUsername,
   loadDirectory,
   mergeGossipUsers,
@@ -15,6 +24,7 @@ import {
   openSyncBus,
   postSyncBusEvent,
   removeDirectoryUser,
+  removeRemoteDirectoryUser,
   saveActiveUsername,
   upsertDirectoryUser,
   usernameToPeerId,
@@ -46,26 +56,28 @@ export function useUserProfile() {
     void setDeviceActiveUserForWorker(activeUsername);
   }, [activeUsername]);
 
-  // Mark active user online/offline based on network & lifecycle events
+  // Mark active user online/offline based on network, lifecycle & GunJS presence heartbeat
   useEffect(() => {
     if (!activeUsername) return;
     const syncPresence = (online: boolean) => {
-      setDirectory((prev) => {
-        const existing = prev[activeUsername];
-        if (!existing) return prev;
-        const nextUser: UserProfile = {
-          ...existing,
-          online,
-          lastSeen: Date.now(),
-        };
-        const updated = upsertDirectoryUser(nextUser);
-        return updated;
-      });
+      if (online) {
+        forceGunReconnect();
+      }
+      const existing = loadDirectory()[activeUsername];
+      if (!existing) return;
+      const now = Date.now();
+      const nextUser: UserProfile = {
+        ...existing,
+        online,
+        lastSeen: now,
+      };
+      setDirectory(upsertDirectoryUser(nextUser));
+      publishUserToGun(nextUser);
       postSyncBusEvent({
         type: 'presence',
         username: activeUsername,
         online,
-        ts: Date.now(),
+        ts: now,
       });
     };
 
@@ -80,11 +92,18 @@ export function useUserProfile() {
       }
     };
 
+    const heartbeatTimer = window.setInterval(() => {
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        syncPresence(true);
+      }
+    }, 25_000);
+
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     window.addEventListener('pagehide', onPageHide);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      window.clearInterval(heartbeatTimer);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('pagehide', onPageHide);
@@ -92,7 +111,7 @@ export function useUserProfile() {
     };
   }, [activeUsername]);
 
-  // Listen for cross-tab directory / presence updates
+  // Listen for cross-tab directory updates AND global GunDB decentralized user directory
   useEffect(() => {
     const bus = openSyncBus();
     const handleStorage = (e: StorageEvent) => {
@@ -111,7 +130,19 @@ export function useUserProfile() {
       };
     }
 
+    const unsubscribeGun = subscribeGlobalDirectory(
+      (records) => {
+        if (records.length > 0) {
+          setDirectory(mergeGossipUsers(records));
+        }
+      },
+      (removedUsername) => {
+        setDirectory(removeRemoteDirectoryUser(removedUsername));
+      }
+    );
+
     return () => {
+      unsubscribeGun();
       window.removeEventListener('storage', handleStorage);
       bus?.close();
     };
@@ -137,6 +168,15 @@ export function useUserProfile() {
 
       if (excludeCurrent && clean === activeUsername) {
         return { available: true, normalized: clean };
+      }
+
+      const remoteExists = await checkRemoteUsernameExists(clean);
+      if (remoteExists) {
+        return {
+          available: false,
+          normalized: clean,
+          reason: `@${clean} is already registered globally. Choose another username.`,
+        };
       }
 
       return { available: true, normalized: clean };
@@ -171,6 +211,7 @@ export function useUserProfile() {
       saveActiveUsername(check.normalized);
       setActiveUsername(check.normalized);
       await setDeviceActiveUserForWorker(check.normalized);
+      publishUserToGun(newUser);
       postSyncBusEvent({ type: 'directory-updated', ts: now });
 
       return { ok: true, user: newUser };
@@ -204,6 +245,7 @@ export function useUserProfile() {
       saveActiveUsername(clean);
       setActiveUsername(clean);
       await setDeviceActiveUserForWorker(clean);
+      publishUserToGun(updatedUser);
       postSyncBusEvent({ type: 'directory-updated', ts: Date.now() });
 
       return { ok: true, user: updatedUser };
@@ -235,6 +277,7 @@ export function useUserProfile() {
         persistSavedThreads(oldThreads, newUsername);
         clearPersistedThreads(oldUsername);
         removeDirectoryUser(oldUsername);
+        void removeUserFromGun(oldUsername);
       }
 
       const updatedUser: UserProfile = {
@@ -252,6 +295,7 @@ export function useUserProfile() {
       saveActiveUsername(newUsername);
       setActiveUsername(newUsername);
       await setDeviceActiveUserForWorker(newUsername);
+      publishUserToGun(updatedUser);
       postSyncBusEvent({ type: 'directory-updated', ts: now });
 
       return { ok: true, user: updatedUser };
@@ -261,12 +305,14 @@ export function useUserProfile() {
 
   const logout = useCallback(async () => {
     if (activeUsername && currentUser) {
-      const nextDir = upsertDirectoryUser({
+      const offlineUser: UserProfile = {
         ...currentUser,
         online: false,
         lastSeen: Date.now(),
-      });
+      };
+      const nextDir = upsertDirectoryUser(offlineUser);
       setDirectory(nextDir);
+      publishUserToGun(offlineUser);
       postSyncBusEvent({
         type: 'presence',
         username: activeUsername,
@@ -282,17 +328,19 @@ export function useUserProfile() {
   /**
    * Permanently deletes ONLY the current user's account, threads, media, and incoming inbox.
    * Crucially preserves any undelivered outbox messages/images already queued for OTHER recipients
-   * so offline recipients still receive them when their data turns on.
+   * (in both local IndexedDB and GunDB relay) so offline recipients receive them immediately when online.
    */
   const deleteAccount = useCallback(async () => {
     if (!activeUsername) return;
     const target = activeUsername;
+    await flushPendingGunWrites(4000);
     const nextDir = removeDirectoryUser(target);
     setDirectory(nextDir);
     clearPersistedThreads(target);
     await clearPersistedMediaForOwner(target);
     await clearOwnIncomingMailboxOnly(target);
     await clearLastOwnerForWorkerIfMatch(target);
+    await Promise.all([removeUserFromGun(target), clearInboxInGun(target)]);
     saveActiveUsername(null);
     setActiveUsername(null);
     postSyncBusEvent({ type: 'directory-updated', ts: Date.now() });
@@ -336,14 +384,26 @@ export function useUserProfile() {
     }));
   }, []);
 
+  const [presenceTick, setPresenceTick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setPresenceTick((n) => n + 1), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const allOtherUsers = useMemo(() => {
+    const now = Date.now();
+    void presenceTick;
     return Object.values(directory)
       .filter((u) => u.username !== activeUsername)
+      .map((u) => ({
+        ...u,
+        online: Boolean(u.online && (u.source === 'local' || now - u.lastSeen < 90_000)),
+      }))
       .sort((a, b) => {
         if (a.online !== b.online) return a.online ? -1 : 1;
         return b.lastSeen - a.lastSeen;
       });
-  }, [directory, activeUsername]);
+  }, [directory, activeUsername, presenceTick]);
 
   const onlineUsers = useMemo(
     () => allOtherUsers.filter((u) => u.online),

@@ -323,3 +323,30 @@ export async function removeOutboxItemById(id: string): Promise<void> {
     }
   });
 }
+
+export async function listOutboxItemsBySender(username: string): Promise<MailboxItem[]> {
+  const clean = username.trim().toLowerCase();
+  if (!clean) return [];
+  const db = await openMailboxDb();
+  if (!db) return [];
+  return new Promise<MailboxItem[]>((resolve) => {
+    try {
+      const tx = db.transaction(OUTBOX_STORE, 'readonly');
+      const idx = tx.objectStore(OUTBOX_STORE).index('by_sender');
+      const req = idx.getAll(clean);
+      req.onsuccess = () => {
+        const rows = (req.result ?? []) as MailboxItem[];
+        resolve(rows.filter((r) => r && !r.delivered).sort((a, b) => a.ts - b.ts));
+      };
+      req.onerror = () => resolve([]);
+      tx.oncomplete = () => db.close();
+      tx.onerror = () => {
+        db.close();
+        resolve([]);
+      };
+    } catch {
+      db.close();
+      resolve([]);
+    }
+  });
+}

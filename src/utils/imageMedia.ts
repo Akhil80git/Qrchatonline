@@ -278,6 +278,48 @@ export async function prepareImageForSend(file: File): Promise<PreparedImage> {
   }
 }
 
+const MAX_RELAY_IMAGE_BYTES = 420 * 1024;
+const MAX_RELAY_DIMENSION = 1440;
+
+export async function prepareRelayImageCopy(
+  blob: Blob,
+  preferredMime: string
+): Promise<{ blob: Blob; mime: string }> {
+  if (blob.size > 0 && blob.size <= MAX_RELAY_IMAGE_BYTES) {
+    return { blob, mime: preferredMime || blob.type || 'image/jpeg' };
+  }
+  try {
+    const source = await decodeImageSource(blob);
+    try {
+      const origW = Math.max(1, source.width);
+      const origH = Math.max(1, source.height);
+      const scale = Math.min(1, MAX_RELAY_DIMENSION / Math.max(origW, origH));
+      const targetW = Math.max(1, Math.round(origW * scale));
+      const targetH = Math.max(1, Math.round(origH * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        return { blob, mime: preferredMime || blob.type || 'image/jpeg' };
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, targetW, targetH);
+      source.draw(ctx, targetW, targetH);
+
+      let outBlob = await canvasToBlob(canvas, 'image/jpeg', 0.8);
+      if (outBlob.size > MAX_RELAY_IMAGE_BYTES) {
+        outBlob = await canvasToBlob(canvas, 'image/jpeg', 0.65);
+      }
+      return { blob: outBlob, mime: 'image/jpeg' };
+    } finally {
+      source.close();
+    }
+  } catch {
+    return { blob, mime: preferredMime || blob.type || 'image/jpeg' };
+  }
+}
+
 export function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

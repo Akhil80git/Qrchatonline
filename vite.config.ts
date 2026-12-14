@@ -7,6 +7,13 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    define: {
+      global: 'window',
+      'process.env': {},
+    },
+    optimizeDeps: {
+      include: ['gun', 'gun/gun'],
+    },
     plugins: [
       react(),
       tailwindcss(),

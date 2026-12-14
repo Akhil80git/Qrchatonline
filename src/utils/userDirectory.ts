@@ -123,7 +123,11 @@ export function mergeGossipUsers(records: GossipUserRecord[]): Record<string, Us
     const clean = normalizeUsername(rec.username);
     if (!clean || clean.length < 3) continue;
     const existing = dir[clean];
-    if (!existing || rec.lastSeen > existing.lastSeen || existing.source === 'remote') {
+    if (
+      !existing ||
+      (existing.source === 'remote' && rec.lastSeen >= existing.lastSeen) ||
+      rec.lastSeen > existing.lastSeen
+    ) {
       const merged: UserProfile = {
         username: clean,
         displayName: (rec.displayName || existing?.displayName || clean).slice(0, 28),
@@ -151,6 +155,18 @@ export function removeDirectoryUser(username: string): Record<string, UserProfil
   delete dir[clean];
   saveDirectory(dir);
   void removeDirectoryRecordFromIdb(clean);
+  return dir;
+}
+
+export function removeRemoteDirectoryUser(username: string): Record<string, UserProfile> {
+  const clean = normalizeUsername(username);
+  const dir = loadDirectory();
+  const existing = dir[clean];
+  if (existing && existing.source === 'remote') {
+    delete dir[clean];
+    saveDirectory(dir);
+    void removeDirectoryRecordFromIdb(clean);
+  }
   return dir;
 }
 

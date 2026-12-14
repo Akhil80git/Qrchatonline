@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   ChatThread,
   GossipUserRecord,
+  MailboxItem,
   NodeStatus,
   PeerConnectionState,
   UserProfile,
@@ -49,8 +50,15 @@ import {
 import {
   drainPendingMailboxForUser,
   enqueueMailboxItem,
+  listOutboxItemsBySender,
   removeOutboxItemById,
 } from '../utils/mailboxStorage';
+import {
+  forceGunReconnect,
+  pushMailboxItemToGun,
+  subscribeAcksFromGun,
+  subscribeInboxFromGun,
+} from '../utils/gunRelay';
 import {
   openSyncBus,
   peerIdToUsername,
@@ -396,7 +404,167 @@ export function usePeerChat({
     };
   }, [canPersist, activeOwnerKey, setThreads]);
 
-  // Deliver queued offline messages & images from recipient mailbox when online
+  // Shared delivery pipeline for both local IndexedDB mailbox and remote GunDB relay inbox
+  const ingestDeliveredItems = useCallback(
+    async (items: MailboxItem[]) => {
+      const user = currentUserRef.current;
+      if (!user || items.length === 0) return;
+
+      const startedOwnerKey = activeOwnerKeyRef.current;
+      const targetLang = preferredLangRef.current;
+      const ackedBySender = new Map<string, string[]>();
+      const toTranslate: Array<{ peerId: string; id: string; text: string }> = [];
+      const notices: Array<{ peerId: string; peerName: string }> = [];
+
+      for (const item of items) {
+        if (activeOwnerKeyRef.current !== startedOwnerKey) return;
+        let runtimeUrl: string | undefined;
+        let imageBlob: Blob | undefined;
+        if (item.kind === 'image') {
+          if (item.imageData) {
+            imageBlob = new Blob([item.imageData], { type: item.mime || 'image/jpeg' });
+          } else if (item.blob instanceof Blob) {
+            imageBlob = item.blob;
+          }
+          if (imageBlob) {
+            const safeFileName = item.fileName || `blinkqr-${item.ts}.jpg`;
+            runtimeUrl = registerRuntimeMedia(item.id, imageBlob, safeFileName);
+            await persistMediaRecord({
+              id: item.id,
+              peerId: item.fromPeerId,
+              ownerUsername: user.username,
+              blob: imageBlob,
+              fileName: safeFileName,
+              mime: item.mime || imageBlob.type || 'image/jpeg',
+              ts: item.ts,
+            });
+          }
+        }
+
+        const senderPeerId = item.fromPeerId;
+        const senderLabel = item.fromDisplayName || `@${item.fromUsername}`;
+        const isCurrent = activePeerRef.current === senderPeerId;
+        let insertedNew = false;
+
+        setThreads((prev) => {
+          const existing = prev[senderPeerId] ?? {
+            peerId: senderPeerId,
+            peerName: senderLabel,
+            peerUsername: item.fromUsername,
+            peerLang: item.fromLang,
+            messages: [],
+            updatedAt: item.ts,
+            unread: 0,
+          };
+          const existingMsg = existing.messages.find((m) => m.id === item.id);
+          if (existingMsg) {
+            if (
+              item.kind === 'image' &&
+              runtimeUrl &&
+              (existingMsg.transferring ||
+                existingMsg.transferFailed ||
+                !existingMsg.imageUrl ||
+                existingMsg.imageUrl === existingMsg.imageThumb)
+            ) {
+              return {
+                ...prev,
+                [senderPeerId]: {
+                  ...existing,
+                  messages: existing.messages.map((m) =>
+                    m.id === item.id
+                      ? {
+                          ...m,
+                          imageUrl: runtimeUrl,
+                          imageBytes: imageBlob?.size ?? m.imageBytes,
+                          transferring: false,
+                          transferFailed: false,
+                        }
+                      : m
+                  ),
+                },
+              };
+            }
+            return prev;
+          }
+
+          insertedNew = true;
+          const nextMsg: ChatMessage =
+            item.kind === 'image'
+              ? {
+                  id: item.id,
+                  sender: 'peer',
+                  kind: 'image',
+                  rawText: 'Photo',
+                  text: 'Photo',
+                  imageUrl: runtimeUrl || item.thumb,
+                  imageThumb: item.thumb,
+                  imageName: item.fileName,
+                  imageMime: item.mime,
+                  imageWidth: item.width,
+                  imageHeight: item.height,
+                  imageBytes: item.bytes ?? imageBlob?.size,
+                  transferring: false,
+                  ts: item.ts,
+                }
+              : {
+                  id: item.id,
+                  sender: 'peer',
+                  rawText: item.text,
+                  text: item.text,
+                  translating: Boolean(targetLang),
+                  ts: item.ts,
+                };
+
+          return {
+            ...prev,
+            [senderPeerId]: {
+              ...existing,
+              peerName: senderLabel || existing.peerName,
+              peerUsername: item.fromUsername || existing.peerUsername,
+              peerLang: item.fromLang || existing.peerLang,
+              messages: [...existing.messages, nextMsg],
+              updatedAt: Math.max(existing.updatedAt, item.ts),
+              unread: isCurrent ? 0 : existing.unread + 1,
+            },
+          };
+        });
+
+        if (insertedNew && item.kind === 'text' && targetLang) {
+          toTranslate.push({ peerId: senderPeerId, id: item.id, text: item.text });
+        }
+        if (insertedNew && !isCurrent) {
+          notices.push({ peerId: senderPeerId, peerName: senderLabel });
+        }
+
+        const list = ackedBySender.get(item.fromUsername) ?? [];
+        list.push(item.id);
+        ackedBySender.set(item.fromUsername, list);
+      }
+
+      for (const t of toTranslate) {
+        if (preferredLangRef.current) {
+          void runMessageTranslation(t.peerId, t.id, t.text, preferredLangRef.current);
+        }
+      }
+
+      if (notices.length > 0) {
+        const lastNotice = notices[notices.length - 1];
+        onIncomingNoticeRef.current(lastNotice.peerId, lastNotice.peerName);
+      }
+
+      ackedBySender.forEach((ids, fromUsername) => {
+        postSyncBusEvent({
+          type: 'delivered-ack',
+          ids,
+          toUsername: user.username,
+          fromUsername,
+        });
+      });
+    },
+    [runMessageTranslation, setThreads]
+  );
+
+  // Deliver queued offline messages & images from local recipient mailbox when online
   const deliverMailboxItems = useCallback(async () => {
     const user = currentUserRef.current;
     if (!user) return;
@@ -407,157 +575,53 @@ export function usePeerChat({
     if (items.length === 0) return;
     if (activeOwnerKeyRef.current !== startedOwnerKey) return;
 
-    const targetLang = preferredLangRef.current;
-    const ackedBySender = new Map<string, string[]>();
-    const toTranslate: Array<{ peerId: string; id: string; text: string }> = [];
-    const notices: Array<{ peerId: string; peerName: string }> = [];
+    await ingestDeliveredItems(items);
+  }, [ingestDeliveredItems]);
 
-    for (const item of items) {
-      let runtimeUrl: string | undefined;
-      let imageBlob: Blob | undefined;
-      if (item.kind === 'image') {
-        if (item.imageData) {
-          imageBlob = new Blob([item.imageData], { type: item.mime || 'image/jpeg' });
-        } else if (item.blob instanceof Blob) {
-          imageBlob = item.blob;
-        }
-        if (imageBlob) {
-          const safeFileName = item.fileName || `blinkqr-${item.ts}.jpg`;
-          runtimeUrl = registerRuntimeMedia(item.id, imageBlob, safeFileName);
-          await persistMediaRecord({
-            id: item.id,
-            peerId: item.fromPeerId,
-            ownerUsername: user.username,
-            blob: imageBlob,
-            fileName: safeFileName,
-            mime: item.mime || imageBlob.type || 'image/jpeg',
-            ts: item.ts,
-          });
-        }
-      }
-
-      const senderPeerId = item.fromPeerId;
-      const senderLabel = item.fromDisplayName || `@${item.fromUsername}`;
-      const isCurrent = activePeerRef.current === senderPeerId;
-
-      setThreads((prev) => {
-        const existing = prev[senderPeerId] ?? {
-          peerId: senderPeerId,
-          peerName: senderLabel,
-          peerUsername: item.fromUsername,
-          peerLang: item.fromLang,
-          messages: [],
-          updatedAt: item.ts,
-          unread: 0,
-        };
-        const existingMsg = existing.messages.find((m) => m.id === item.id);
-        if (existingMsg) {
-          if (
-            item.kind === 'image' &&
-            runtimeUrl &&
-            (existingMsg.transferring ||
-              existingMsg.transferFailed ||
-              !existingMsg.imageUrl ||
-              existingMsg.imageUrl === existingMsg.imageThumb)
-          ) {
-            return {
-              ...prev,
-              [senderPeerId]: {
-                ...existing,
-                messages: existing.messages.map((m) =>
-                  m.id === item.id
-                    ? {
-                        ...m,
-                        imageUrl: runtimeUrl,
-                        imageBytes: imageBlob?.size ?? m.imageBytes,
-                        transferring: false,
-                        transferFailed: false,
-                      }
-                    : m
-                ),
-              },
-            };
-          }
-          return prev;
-        }
-
-        const nextMsg: ChatMessage =
-          item.kind === 'image'
-            ? {
-                id: item.id,
-                sender: 'peer',
-                kind: 'image',
-                rawText: 'Photo',
-                text: 'Photo',
-                imageUrl: runtimeUrl || item.thumb,
-                imageThumb: item.thumb,
-                imageName: item.fileName,
-                imageMime: item.mime,
-                imageWidth: item.width,
-                imageHeight: item.height,
-                imageBytes: item.bytes ?? imageBlob?.size,
-                transferring: false,
-                ts: item.ts,
-              }
-            : {
-                id: item.id,
-                sender: 'peer',
-                rawText: item.text,
-                text: item.text,
-                translating: Boolean(targetLang),
-                ts: item.ts,
-              };
-
-        return {
-          ...prev,
-          [senderPeerId]: {
-            ...existing,
-            peerName: senderLabel || existing.peerName,
-            peerUsername: item.fromUsername || existing.peerUsername,
-            peerLang: item.fromLang || existing.peerLang,
-            messages: [...existing.messages, nextMsg],
-            updatedAt: Math.max(existing.updatedAt, item.ts),
-            unread: isCurrent ? 0 : existing.unread + 1,
-          },
-        };
-      });
-
-      if (item.kind === 'text' && targetLang) {
-        toTranslate.push({ peerId: senderPeerId, id: item.id, text: item.text });
-      }
-      if (!isCurrent) {
-        notices.push({ peerId: senderPeerId, peerName: senderLabel });
-      }
-
-      const list = ackedBySender.get(item.fromUsername) ?? [];
-      list.push(item.id);
-      ackedBySender.set(item.fromUsername, list);
+  const flushLocalOutboxToGun = useCallback(async () => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const unsent = await listOutboxItemsBySender(user.username);
+    if (unsent.length === 0) return;
+    for (const item of unsent) {
+      await pushMailboxItemToGun(item);
     }
-
-    for (const t of toTranslate) {
-      if (preferredLangRef.current) {
-        void runMessageTranslation(t.peerId, t.id, t.text, preferredLangRef.current);
-      }
-    }
-
-    if (notices.length > 0) {
-      const lastNotice = notices[notices.length - 1];
-      onIncomingNoticeRef.current(lastNotice.peerId, lastNotice.peerName);
-    }
-
-    ackedBySender.forEach((ids, fromUsername) => {
-      postSyncBusEvent({
-        type: 'delivered-ack',
-        ids,
-        toUsername: user.username,
-        fromUsername,
-      });
-    });
-  }, [runMessageTranslation, setThreads]);
+  }, []);
 
   useEffect(() => {
     if (!activeUsername) return;
     void deliverMailboxItems();
+    void flushLocalOutboxToGun();
+
+    const markAckDelivered = (ackIds: string[]) => {
+      if (ackIds.length === 0) return;
+      const ackSet = new Set(ackIds);
+      for (const id of ackIds) {
+        void removeOutboxItemById(id);
+      }
+      setThreads((prev) => {
+        let changed = false;
+        const next: Record<string, ChatThread> = {};
+        for (const [pid, thread] of Object.entries(prev)) {
+          let tChanged = false;
+          const msgs = thread.messages.map((m) => {
+            if (ackSet.has(m.id) && m.status !== 'delivered') {
+              tChanged = true;
+              return { ...m, status: 'delivered' as const };
+            }
+            return m;
+          });
+          if (tChanged) {
+            changed = true;
+            next[pid] = { ...thread, messages: msgs };
+          } else {
+            next[pid] = thread;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
 
     const bus = openSyncBus();
     if (bus) {
@@ -575,36 +639,31 @@ export function usePeerChat({
           msg.fromUsername === activeUsername &&
           Array.isArray(msg.ids)
         ) {
-          const ackSet = new Set(msg.ids);
-          setThreads((prev) => {
-            let changed = false;
-            const next: Record<string, ChatThread> = {};
-            for (const [pid, thread] of Object.entries(prev)) {
-              let tChanged = false;
-              const msgs = thread.messages.map((m) => {
-                if (ackSet.has(m.id) && m.status !== 'delivered') {
-                  tChanged = true;
-                  return { ...m, status: 'delivered' as const };
-                }
-                return m;
-              });
-              if (tChanged) {
-                changed = true;
-                next[pid] = { ...thread, messages: msgs };
-              } else {
-                next[pid] = thread;
-              }
-            }
-            return changed ? next : prev;
-          });
+          markAckDelivered(msg.ids);
         }
       };
     }
 
-    const onOnline = () => void deliverMailboxItems();
+    const unsubscribeGunInbox = subscribeInboxFromGun(activeUsername, async (item) => {
+      await ingestDeliveredItems([item]);
+    });
+
+    const unsubscribeGunAcks = subscribeAcksFromGun(activeUsername, (msgId) => {
+      markAckDelivered([msgId]);
+    });
+
+    const onOnline = () => {
+      forceGunReconnect();
+      void deliverMailboxItems();
+      void flushLocalOutboxToGun();
+    };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          forceGunReconnect();
+        }
         void deliverMailboxItems();
+        void flushLocalOutboxToGun();
       }
     };
     const onSwMessage = (event: MessageEvent) => {
@@ -620,6 +679,8 @@ export function usePeerChat({
     }
 
     return () => {
+      unsubscribeGunInbox();
+      unsubscribeGunAcks();
       bus?.close();
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisibility);
@@ -627,7 +688,7 @@ export function usePeerChat({
         navigator.serviceWorker.removeEventListener('message', onSwMessage);
       }
     };
-  }, [activeUsername, deliverMailboxItems]);
+  }, [activeUsername, deliverMailboxItems, flushLocalOutboxToGun, ingestDeliveredItems, setThreads]);
 
   // If the app transitions into standalone/installed mode with existing saved history, merge without losing active chat.
   const prevInstalledRef = useRef(isInstalled);
@@ -1811,13 +1872,13 @@ export function usePeerChat({
         lang: targetLang,
       };
 
-      // Always persist to the independent recipient mailbox when targeting a @username user;
-      // live WebRTC ack removes it via removeOutboxItemById once confirmed delivered.
+      // Persist to both local IndexedDB mailbox and decentralized GunDB relay inbox
+      // so messages deliver instantly across devices even when recipient is offline or sender deletes account.
       const targetUsername =
         threadsRef.current[peerId]?.peerUsername || peerIdToUsername(peerId);
       const senderUser = currentUserRef.current;
       if (targetUsername && senderUser) {
-        void enqueueMailboxItem({
+        const mailboxItem: MailboxItem = {
           id,
           toUsername: targetUsername,
           toPeerId: peerId,
@@ -1829,7 +1890,8 @@ export function usePeerChat({
           text: rawText,
           ts,
           delivered: false,
-        }).then(() => {
+        };
+        void enqueueMailboxItem(mailboxItem).then(() => {
           postSyncBusEvent({
             type: 'mailbox-updated',
             toUsername: targetUsername,
@@ -1837,6 +1899,7 @@ export function usePeerChat({
             ts,
           });
         });
+        void pushMailboxItemToGun(mailboxItem);
       }
 
       if (conn && isOpen) {
@@ -1989,10 +2052,10 @@ export function usePeerChat({
             };
           });
 
-          // Always await writing image ArrayBuffer into independent recipient mailbox;
-          // live WebRTC ack removes it via removeOutboxItemById once recipient confirms.
+          // Always await writing image to both local IndexedDB mailbox and decentralized GunDB relay;
+          // live WebRTC / Gun ack clears pending delivery once recipient receives it.
           if (targetUsernameSnapshot && senderSnapshot) {
-            await enqueueMailboxItem({
+            const mailboxItem: MailboxItem = {
               id,
               toUsername: targetUsernameSnapshot,
               toPeerId: peerId,
@@ -2011,13 +2074,15 @@ export function usePeerChat({
               bytes: prep.blob.size,
               ts,
               delivered: false,
-            });
+            };
+            await enqueueMailboxItem(mailboxItem);
             postSyncBusEvent({
               type: 'mailbox-updated',
               toUsername: targetUsernameSnapshot,
               fromUsername: senderSnapshot.username,
               ts,
             });
+            await pushMailboxItemToGun(mailboxItem);
           }
 
           enqueueImageTransfer(peerId, {
