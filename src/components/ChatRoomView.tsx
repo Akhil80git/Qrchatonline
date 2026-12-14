@@ -12,6 +12,7 @@ import {
   Languages,
   Loader2,
   LogOut,
+  Mic,
   MoreHorizontal,
   MoreVertical,
   RefreshCw,
@@ -20,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -28,11 +30,20 @@ import {
   type DragEvent,
   type KeyboardEvent,
   type MutableRefObject,
+  type PointerEvent as ReactPointerEvent,
   type TouchEvent,
 } from 'react';
 import type { ChatThread, PeerConnectionState } from '../types';
 import { formatMessageTime, getAvatarGradient, getInitials } from '../utils/chatStorage';
 import { getLanguageByCode, isRtlLanguage } from '../utils/languages';
+import {
+  buildTranscriptFromResults,
+  formatVoiceDuration,
+  getSpeechRecognitionCtor,
+  isAndroidDevice,
+  mergeSegment,
+  type SpeechRecognitionLike,
+} from '../utils/speechInput';
 import { LanguagePicker } from './LanguagePicker';
 
 interface ChatRoomViewProps {
@@ -97,6 +108,12 @@ export function ChatRoomView({
   const [slowConnect, setSlowConnect] = useState(false);
   const [swipeOffsetX, setSwipeOffsetX] = useState(0);
 
+  // Hold-to-speak live voice box state (placed above input box, never opens keyboard)
+  const [voicePhase, setVoicePhase] = useState<'idle' | 'listening' | 'cancelling' | 'finishing'>('idle');
+  const [voiceDraft, setVoiceDraft] = useState('');
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -108,12 +125,36 @@ export function ChatRoomView({
     mode: 'pending' | 'horizontal' | 'vertical';
   } | null>(null);
 
+  // Keyboard persistence & WhatsApp-style Back dismissal tracking
+  const keyboardFocusActiveRef = useRef(false);
+  const sendingKeepFocusRef = useRef(false);
+  const baseViewportHeightRef = useRef(
+    typeof window !== 'undefined'
+      ? window.visualViewport?.height ?? window.innerHeight
+      : 0
+  );
+  const sawViewportShrinkRef = useRef(false);
+
+  // Voice hold refs
+  const voiceHoldActiveRef = useRef(false);
+  const voiceCancelledRef = useRef(false);
+  const voiceStartTsRef = useRef(0);
+  const voiceStartXRef = useRef(0);
+  const voiceRecRef = useRef<SpeechRecognitionLike | null>(null);
+  const voiceSessionIdRef = useRef(0);
+  const voiceAccRef = useRef('');
+  const voiceSegRef = useRef('');
+  const voiceFlushTimerRef = useRef<number | null>(null);
+  const voiceNoticeTimerRef = useRef<number | null>(null);
+  const needsLanguageRef = useRef(false);
+
   const isConnected = connectionState === 'connected';
   const isConnecting = connectionState === 'connecting' || connectionState === 'idle';
   const myLangOption = getLanguageByCode(myLanguage);
   const peerLangOption = getLanguageByCode(thread.peerLang);
   const targetIsRtl = isRtlLanguage(myLanguage);
   const needsLanguage = !myLangOption;
+  needsLanguageRef.current = needsLanguage;
 
   const selectedMsg = useMemo(
     () => (selectedMsgId ? thread.messages.find((m) => m.id === selectedMsgId) ?? null : null),
@@ -187,13 +228,67 @@ export function ChatRoomView({
     return () => window.removeEventListener('keydown', onKey);
   }, [lightboxMsg, lightboxIndex, imageMessages]);
 
+  // Track visualViewport for soft-keyboard open/close sync (WhatsApp-like Back & auto-scroll)
+  useEffect(() => {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!vv) return;
+    baseViewportHeightRef.current = Math.max(baseViewportHeightRef.current, vv.height);
+
+    const onViewportResize = () => {
+      if (vv.height > baseViewportHeightRef.current) {
+        baseViewportHeightRef.current = vv.height;
+      }
+      const isOpen = baseViewportHeightRef.current - vv.height > 110;
+      if (isOpen) {
+        sawViewportShrinkRef.current = true;
+        if (!needsLanguageRef.current) {
+          listEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        }
+      } else if (sawViewportShrinkRef.current) {
+        // OS closed the keyboard (e.g. Android native Back press) -> blur textarea cleanly
+        sawViewportShrinkRef.current = false;
+        if (!sendingKeepFocusRef.current) {
+          keyboardFocusActiveRef.current = false;
+          if (document.activeElement === textareaRef.current) {
+            textareaRef.current?.blur();
+          }
+        }
+      }
+    };
+
+    vv.addEventListener('resize', onViewportResize);
+    return () => vv.removeEventListener('resize', onViewportResize);
+  }, []);
+
+  // Voice recording elapsed timer
+  useEffect(() => {
+    if (voicePhase !== 'listening' && voicePhase !== 'cancelling') {
+      if (voicePhase === 'idle') setVoiceSeconds(0);
+      return;
+    }
+    const started = Date.now();
+    setVoiceSeconds(0);
+    const id = window.setInterval(() => {
+      setVoiceSeconds(Math.floor((Date.now() - started) / 1000));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [voicePhase]);
+
   useEffect(() => {
     return () => {
       if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
+      if (voiceFlushTimerRef.current) window.clearTimeout(voiceFlushTimerRef.current);
+      if (voiceNoticeTimerRef.current) window.clearTimeout(voiceNoticeTimerRef.current);
+      voiceSessionIdRef.current += 1;
+      try {
+        voiceRecRef.current?.abort();
+      } catch {
+        // Ignore unmount cleanup error
+      }
     };
   }, []);
 
-  // Let mobile hardware Back close inner chat overlays/menus before leaving the chat room.
+  // Let mobile hardware Back close inner overlays/menus OR active keyboard before leaving the chat room.
   useEffect(() => {
     if (!innerBackRef) return;
     innerBackRef.current = () => {
@@ -217,6 +312,14 @@ export function ChatRoomView({
         setSelectedMsgId(null);
         return true;
       }
+      const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+      const visualOpen = vv ? baseViewportHeightRef.current - vv.height > 110 : false;
+      if (keyboardFocusActiveRef.current || visualOpen || document.activeElement === textareaRef.current) {
+        keyboardFocusActiveRef.current = false;
+        sawViewportShrinkRef.current = false;
+        textareaRef.current?.blur();
+        return true;
+      }
       return false;
     };
     return () => {
@@ -224,11 +327,223 @@ export function ChatRoomView({
     };
   }, [innerBackRef, lightboxId, confirmAction, showLangModal, menuOpen, selectedMsgId]);
 
+  const showTempVoiceNotice = useCallback((msg: string) => {
+    setVoiceNotice(msg);
+    if (voiceNoticeTimerRef.current) window.clearTimeout(voiceNoticeTimerRef.current);
+    voiceNoticeTimerRef.current = window.setTimeout(() => {
+      setVoiceNotice(null);
+    }, 2800);
+  }, []);
+
+  const finalizeVoiceHold = useCallback(
+    (discard: boolean) => {
+      if (voiceFlushTimerRef.current) {
+        window.clearTimeout(voiceFlushTimerRef.current);
+        voiceFlushTimerRef.current = null;
+      }
+      const rec = voiceRecRef.current;
+      voiceRecRef.current = null;
+      voiceSessionIdRef.current += 1;
+
+      if (rec) {
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        try {
+          rec.abort();
+        } catch {
+          // Ignore abort race errors
+        }
+      }
+
+      const finalText = mergeSegment(voiceAccRef.current, voiceSegRef.current).trim();
+      const heldDurationMs = Date.now() - voiceStartTsRef.current;
+
+      voiceHoldActiveRef.current = false;
+      voiceCancelledRef.current = false;
+      voiceAccRef.current = '';
+      voiceSegRef.current = '';
+      setVoiceDraft('');
+      setVoicePhase('idle');
+
+      if (!discard && finalText && !needsLanguageRef.current) {
+        onSendMessage(finalText);
+      } else if (!discard && heldDurationMs < 240 && !finalText) {
+        showTempVoiceNotice('Hold mic button while speaking, then release to send.');
+      }
+    },
+    [onSendMessage, showTempVoiceNotice]
+  );
+
+  const startVoiceSegment = useCallback(
+    (speechCode: string) => {
+      const Ctor = getSpeechRecognitionCtor();
+      if (!Ctor) {
+        voiceHoldActiveRef.current = false;
+        setVoicePhase('idle');
+        showTempVoiceNotice('Voice typing works in Chrome, Edge, or Safari.');
+        return;
+      }
+
+      const sessionId = ++voiceSessionIdRef.current;
+      const rec = new Ctor();
+      rec.lang = speechCode;
+      rec.continuous = !isAndroidDevice();
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      voiceSegRef.current = '';
+
+      rec.onresult = (event) => {
+        if (voiceSessionIdRef.current !== sessionId) return;
+        const combined = buildTranscriptFromResults(event.results);
+        voiceSegRef.current = combined;
+        setVoiceDraft(mergeSegment(voiceAccRef.current, combined));
+      };
+
+      rec.onerror = (event) => {
+        if (voiceSessionIdRef.current !== sessionId) return;
+        if (event.error === 'aborted') return;
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          finalizeVoiceHold(true);
+          showTempVoiceNotice('Microphone permission blocked. Allow mic access in browser settings.');
+        } else if (event.error === 'audio-capture') {
+          finalizeVoiceHold(true);
+          showTempVoiceNotice('No microphone detected on this device.');
+        } else if (event.error === 'network') {
+          finalizeVoiceHold(true);
+          showTempVoiceNotice('Internet connection is required for voice typing.');
+        }
+      };
+
+      rec.onend = () => {
+        if (voiceSessionIdRef.current !== sessionId) return;
+        voiceRecRef.current = null;
+        if (voiceSegRef.current) {
+          voiceAccRef.current = mergeSegment(voiceAccRef.current, voiceSegRef.current);
+          voiceSegRef.current = '';
+          setVoiceDraft(voiceAccRef.current);
+        }
+
+        // If user is STILL holding down the mic, seamlessly continue in a new recognition turn
+        if (voiceHoldActiveRef.current && !voiceCancelledRef.current) {
+          startVoiceSegment(speechCode);
+          return;
+        }
+
+        // Finger was already released -> finish and auto-send immediately!
+        finalizeVoiceHold(voiceCancelledRef.current);
+      };
+
+      voiceRecRef.current = rec;
+      try {
+        rec.start();
+      } catch {
+        finalizeVoiceHold(true);
+        showTempVoiceNotice('Could not start microphone. Hold and try again.');
+      }
+    },
+    [finalizeVoiceHold, showTempVoiceNotice]
+  );
+
+  const releaseVoiceHold = useCallback(() => {
+    if (!voiceHoldActiveRef.current) return;
+    voiceHoldActiveRef.current = false;
+
+    if (voiceCancelledRef.current) {
+      finalizeVoiceHold(true);
+      return;
+    }
+
+    const rec = voiceRecRef.current;
+    if (!rec) {
+      finalizeVoiceHold(false);
+      return;
+    }
+
+    setVoicePhase('finishing');
+    try {
+      rec.stop();
+    } catch {
+      finalizeVoiceHold(false);
+      return;
+    }
+
+    // Safety fallback if browser fails to emit onend shortly after stop()
+    if (voiceFlushTimerRef.current) window.clearTimeout(voiceFlushTimerRef.current);
+    voiceFlushTimerRef.current = window.setTimeout(() => {
+      finalizeVoiceHold(false);
+    }, 360);
+  }, [finalizeVoiceHold]);
+
+  useEffect(() => {
+    if (voicePhase !== 'listening' && voicePhase !== 'cancelling') return;
+
+    const handleGlobalMove = (e: PointerEvent) => {
+      if (!voiceHoldActiveRef.current) return;
+      const dx = e.clientX - voiceStartXRef.current;
+      const shouldCancel = dx < -85;
+      if (shouldCancel !== voiceCancelledRef.current) {
+        voiceCancelledRef.current = shouldCancel;
+        setVoicePhase(shouldCancel ? 'cancelling' : 'listening');
+      }
+    };
+
+    const handleGlobalUp = () => {
+      releaseVoiceHold();
+    };
+
+    window.addEventListener('pointermove', handleGlobalMove);
+    window.addEventListener('pointerup', handleGlobalUp);
+    window.addEventListener('pointercancel', handleGlobalUp);
+    return () => {
+      window.removeEventListener('pointermove', handleGlobalMove);
+      window.removeEventListener('pointerup', handleGlobalUp);
+      window.removeEventListener('pointercancel', handleGlobalUp);
+    };
+  }, [voicePhase, releaseVoiceHold]);
+
+  const handleMicPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (needsLanguage || !myLangOption) return;
+
+    // Never activate keyboard when using mic: blur textarea if currently focused
+    if (document.activeElement === textareaRef.current || keyboardFocusActiveRef.current) {
+      keyboardFocusActiveRef.current = false;
+      textareaRef.current?.blur();
+    }
+
+    if (!getSpeechRecognitionCtor()) {
+      showTempVoiceNotice('Voice typing is supported in Chrome, Edge, or Safari.');
+      return;
+    }
+
+    if (voiceHoldActiveRef.current) return;
+
+    if (voiceFlushTimerRef.current) {
+      window.clearTimeout(voiceFlushTimerRef.current);
+      voiceFlushTimerRef.current = null;
+    }
+
+    setVoiceNotice(null);
+    voiceHoldActiveRef.current = true;
+    voiceCancelledRef.current = false;
+    voiceStartTsRef.current = Date.now();
+    voiceStartXRef.current = e.clientX;
+    voiceAccRef.current = '';
+    voiceSegRef.current = '';
+    setVoiceDraft('');
+    setVoicePhase('listening');
+    startVoiceSegment(myLangOption.speechCode);
+  };
+
   const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
-    if (isGuestLocked || lightboxMsg || showLangModal || confirmAction) return;
+    if (isGuestLocked || lightboxMsg || showLangModal || confirmAction || voicePhase !== 'idle') {
+      return;
+    }
     if (e.touches.length !== 1) return;
     const target = e.target as HTMLElement | null;
-    if (target && target.closest('textarea, input, [role="menu"]')) return;
+    if (target && target.closest('textarea, input, button, [role="menu"]')) return;
     const t = e.touches[0];
     swipeRef.current = { startX: t.clientX, startY: t.clientY, mode: 'pending' };
   };
@@ -266,6 +581,8 @@ export function ChatRoomView({
     const shouldBack = s.mode === 'horizontal' && Math.abs(dx) >= 72;
     setSwipeOffsetX(0);
     if (shouldBack) {
+      keyboardFocusActiveRef.current = false;
+      textareaRef.current?.blur();
       onBack();
     }
   };
@@ -299,6 +616,11 @@ export function ChatRoomView({
   const handleSend = () => {
     const trimmed = draft.trim();
     if (!trimmed || needsLanguage) return;
+
+    const shouldKeepKeyboard =
+      keyboardFocusActiveRef.current || document.activeElement === textareaRef.current;
+    sendingKeepFocusRef.current = shouldKeepKeyboard;
+
     onSendMessage(trimmed);
     setDraft('');
     onTypingChange(false);
@@ -308,13 +630,25 @@ export function ChatRoomView({
     }
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
+      if (shouldKeepKeyboard) {
+        textareaRef.current.focus({ preventScroll: true });
+      }
     }
+    window.requestAnimationFrame(() => {
+      if (shouldKeepKeyboard && textareaRef.current && document.activeElement !== textareaRef.current) {
+        textareaRef.current.focus({ preventScroll: true });
+      }
+      sendingKeepFocusRef.current = false;
+    });
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSend();
+    } else if (e.key === 'Escape') {
+      keyboardFocusActiveRef.current = false;
+      textareaRef.current?.blur();
     }
   };
 
@@ -637,7 +971,9 @@ export function ChatRoomView({
         onClick={() => {
           if (selectedMsgId) setSelectedMsgId(null);
         }}
-        className="relative z-10 flex-1 overflow-y-auto px-4 py-5 sm:px-6"
+        className={`relative z-10 flex-1 overflow-y-auto px-4 pt-5 sm:px-6 ${
+          needsLanguage ? 'pb-5' : 'pb-16'
+        }`}
       >
         {needsLanguage ? (
           <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center py-4">
@@ -1040,14 +1376,130 @@ export function ChatRoomView({
         </div>
       )}
 
-      {/* Bottom Message Composer (locked until user picks a language) */}
+      {/* Bottom Message Composer + Above-Input Hold-to-Speak Mic & Separate Live Voice Box */}
       <footer
         style={{
           backgroundColor: 'var(--app-header)',
           borderColor: 'var(--app-border)',
         }}
-        className="pb-safe relative z-20 shrink-0 border-t backdrop-blur-md"
+        className="pb-safe relative z-30 shrink-0 border-t backdrop-blur-md"
       >
+        {/* Above-Input Voice Layer: Separate Live Dictation Box + Hold-to-Speak Mic Trigger */}
+        {!needsLanguage && !selectedMsg && (
+          <div className="pointer-events-none absolute bottom-full left-0 right-0 z-30 mb-2.5 px-3 sm:px-6">
+            <div className="mx-auto flex w-full max-w-3xl flex-col items-end gap-2">
+              {/* Inline voice hint / permission notice */}
+              {voiceNotice && voicePhase === 'idle' && (
+                <div
+                  role="status"
+                  style={{
+                    backgroundColor: 'var(--app-surface)',
+                    borderColor: 'var(--app-border)',
+                    color: 'var(--app-text)',
+                  }}
+                  className="pointer-events-auto self-center rounded-2xl border px-3.5 py-2 text-xs font-medium shadow-xl"
+                >
+                  {voiceNotice}
+                </div>
+              )}
+
+              {/* Separate Live Dictation Box (shown while holding mic) */}
+              {voicePhase !== 'idle' && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  style={{
+                    backgroundColor: 'var(--app-surface)',
+                    borderColor:
+                      voicePhase === 'cancelling'
+                        ? 'rgba(244, 63, 94, 0.5)'
+                        : 'var(--app-bubble-me-border)',
+                    color: 'var(--app-text)',
+                  }}
+                  className="pointer-events-auto w-full rounded-2xl border p-3.5 shadow-2xl"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="flex items-center gap-2 font-medium">
+                      <span
+                        className={`h-2.5 w-2.5 rounded-full ${
+                          voicePhase === 'cancelling'
+                            ? 'bg-rose-500'
+                            : voicePhase === 'finishing'
+                              ? 'bg-amber-400'
+                              : 'bg-rose-500'
+                        }`}
+                      />
+                      <span>
+                        {voicePhase === 'cancelling'
+                          ? 'Release to cancel'
+                          : voicePhase === 'finishing'
+                            ? 'Sending…'
+                            : `Listening (${myLangOption.nativeName})`}
+                      </span>
+                    </span>
+                    <span className="font-mono tabular-nums text-[var(--app-text-muted)]">
+                      {formatVoiceDuration(voiceSeconds)}
+                    </span>
+                  </div>
+
+                  <p
+                    dir={targetIsRtl ? 'rtl' : 'auto'}
+                    className={`font-user-text mt-2 min-h-[2.25rem] max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-[15px] leading-snug ${
+                      voiceDraft ? '' : 'text-[var(--app-text-muted)]'
+                    }`}
+                  >
+                    {voiceDraft || 'Speak now… your words appear here'}
+                  </p>
+
+                  <p className="mt-2 text-[11px] text-[var(--app-text-muted)]">
+                    {voicePhase === 'cancelling'
+                      ? 'Slide right to keep, or release finger to discard'
+                      : 'Release finger to send · Slide left to cancel'}
+                  </p>
+                </div>
+              )}
+
+              {/* Hold-to-Speak Mic Button positioned directly above the input box */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onPointerDown={handleMicPointerDown}
+                onMouseDown={(e) => e.preventDefault()}
+                onContextMenu={(e) => e.preventDefault()}
+                aria-label="Hold to speak and send"
+                title="Hold to speak, release to send"
+                style={
+                  voicePhase === 'idle'
+                    ? {
+                        backgroundColor: 'var(--app-surface)',
+                        borderColor: 'var(--app-border)',
+                        color: 'var(--app-text)',
+                      }
+                    : undefined
+                }
+                className={`pointer-events-auto flex h-11 w-11 touch-none select-none items-center justify-center rounded-full border shadow-lg transition-transform duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/60 ${
+                  voicePhase === 'cancelling'
+                    ? 'scale-110 border-rose-500 bg-rose-600 text-white'
+                    : voicePhase === 'listening' || voicePhase === 'finishing'
+                      ? 'scale-115 border-violet-400 bg-gradient-to-br from-violet-500 to-fuchsia-500 text-white'
+                      : 'hover:border-violet-400/60 active:scale-105'
+                }`}
+              >
+                {voicePhase === 'cancelling' ? (
+                  <X className="h-5 w-5" aria-hidden="true" />
+                ) : (
+                  <Mic
+                    className={`h-5 w-5 ${
+                      voicePhase === 'idle' ? 'text-violet-600 dark:text-violet-300' : 'text-white'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+
         <input
           ref={fileInputRef}
           type="file"
@@ -1079,8 +1531,17 @@ export function ChatRoomView({
           <textarea
             ref={textareaRef}
             rows={1}
+            enterKeyHint="send"
             disabled={needsLanguage}
             value={draft}
+            onFocus={() => {
+              keyboardFocusActiveRef.current = true;
+            }}
+            onBlur={() => {
+              if (!sendingKeepFocusRef.current) {
+                keyboardFocusActiveRef.current = false;
+              }
+            }}
             onChange={(e) => handleDraftChange(e.target.value)}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
@@ -1098,10 +1559,15 @@ export function ChatRoomView({
           />
           <button
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={handleSend}
-            disabled={needsLanguage || !draft.trim()}
+            aria-disabled={needsLanguage || !draft.trim()}
             aria-label="Send message"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white transition-colors hover:bg-violet-500 active:scale-95 disabled:bg-zinc-400/30 disabled:text-[var(--app-text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50"
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50 ${
+              needsLanguage || !draft.trim()
+                ? 'cursor-not-allowed bg-zinc-400/30 text-[var(--app-text-muted)]'
+                : 'bg-violet-600 text-white hover:bg-violet-500 active:scale-95'
+            }`}
           >
             <ArrowUp className="h-5 w-5" aria-hidden="true" />
           </button>

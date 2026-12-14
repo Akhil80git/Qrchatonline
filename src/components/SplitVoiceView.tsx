@@ -11,6 +11,12 @@ import {
 import { useCallback, useEffect, useRef, useState, type TouchEvent } from 'react';
 import { formatMessageTime, generateMessageId } from '../utils/chatStorage';
 import { getLanguageByCode, isRtlLanguage } from '../utils/languages';
+import {
+  buildTranscriptFromResults,
+  getSpeechRecognitionCtor,
+  isAndroidDevice,
+  type SpeechRecognitionLike,
+} from '../utils/speechInput';
 import { translateText } from '../utils/translator';
 import { LanguagePicker } from './LanguagePicker';
 
@@ -27,109 +33,6 @@ interface SplitMessage {
   bottomText: string;
   bottomLang?: string;
   bottomTranslating: boolean;
-}
-
-interface SpeechRecognitionAlternativeLike {
-  transcript: string;
-}
-
-interface SpeechRecognitionResultLike {
-  isFinal: boolean;
-  length: number;
-  [index: number]: SpeechRecognitionAlternativeLike;
-}
-
-interface SpeechRecognitionEventLike extends Event {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: SpeechRecognitionResultLike;
-  };
-}
-
-interface SpeechRecognitionErrorEventLike extends Event {
-  error: string;
-}
-
-interface SpeechRecognitionLike extends EventTarget {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  maxAlternatives: number;
-  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((e: SpeechRecognitionErrorEventLike) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
-}
-
-function isAndroidDevice(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /android/i.test(navigator.userAgent);
-}
-
-function normText(s: string): string {
-  return s.toLowerCase().replace(/\s+/g, ' ').trim();
-}
-
-// Rebuilds the full utterance cleanly from index 0 and removes Android Chrome's duplicate
-// and cumulative-prefix segments so a spoken phrase is never repeated multiple times.
-function mergeSegment(acc: string, rawNext: string): string {
-  const next = rawNext.replace(/\s+/g, ' ').trim();
-  if (!next) return acc;
-  if (!acc) return next;
-
-  const accN = normText(acc);
-  const nextN = normText(next);
-
-  if (accN === nextN) return acc;
-  if (nextN.startsWith(accN)) return next;
-  if (accN.startsWith(nextN) || accN.endsWith(nextN)) return acc;
-
-  const accWords = acc.split(' ');
-  const nextWords = next.split(' ');
-  const maxOverlap = Math.min(accWords.length, nextWords.length);
-
-  for (let k = maxOverlap; k >= 1; k--) {
-    const tail = accWords.slice(-k).join(' ').toLowerCase();
-    const head = nextWords.slice(0, k).join(' ').toLowerCase();
-    if (tail === head) {
-      const rest = nextWords.slice(k).join(' ');
-      return rest ? `${acc} ${rest}` : acc;
-    }
-  }
-
-  return `${acc} ${next}`;
-}
-
-function buildTranscriptFromResults(results: SpeechRecognitionEventLike['results']): string {
-  let finalText = '';
-  let interimText = '';
-
-  for (let i = 0; i < results.length; i++) {
-    const res = results[i];
-    const piece = res?.[0]?.transcript?.replace(/\s+/g, ' ').trim() ?? '';
-    if (!piece) continue;
-    if (res.isFinal) {
-      finalText = mergeSegment(finalText, piece);
-    } else {
-      interimText = mergeSegment(interimText, piece);
-    }
-  }
-
-  return mergeSegment(finalText, interimText);
 }
 
 interface SplitVoiceViewProps {
