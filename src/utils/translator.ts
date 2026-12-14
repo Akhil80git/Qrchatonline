@@ -44,6 +44,9 @@ const STRONG_HINGLISH_WORDS = new Set([
   'gussa', 'pyaar', 'pyar', 'padhai', 'bhej', 'bhejo', 'bhejna', 'bheja', 'liya', 'diya',
   'dega', 'degi', 'dena', 'lena', 'aaya', 'aayi', 'aaye', 'nikal', 'pahunch', 'pohoch',
   'khud', 'apna', 'apni', 'apne', 'sabko', 'sabhi', 'kisi', 'kisiko', 'kaun', 'kon',
+  'gya', 'gyi', 'gye', 'jata', 'jati', 'jate', 'aata', 'aati', 'aate', 'rahta', 'rahti',
+  'rahte', 'hun', 'krta', 'krti', 'krte', 'bolta', 'bolti', 'padega', 'padegi', 'bhejta',
+  'bhejti', 'milta', 'milti', 'samjh', 'horha', 'horhi', 'kuchh', 'chhiye', 'chhaiye',
 ]);
 
 const MILD_HINGLISH_WORDS = new Set([
@@ -73,6 +76,19 @@ function isMostlyLatin(text: string): boolean {
   if (!letters || letters.length === 0) return false;
   const latin = letters.filter((ch) => /[a-zA-Z]/.test(ch)).length;
   return latin / letters.length > 0.85;
+}
+
+function hasNonLatinLetters(text: string): boolean {
+  const letters = text.match(/\p{L}/gu);
+  if (!letters || letters.length === 0) return false;
+  return letters.some((ch) => !/[a-zA-Z\u00C0-\u024F]/.test(ch));
+}
+
+function polishRomanizedText(text: string): string {
+  return text
+    .replace(/\s+([.,!?;:])/g, '$1')
+    .replace(/(^|[.!?]\s+|\n)([a-z])/g, (_, prefix: string, ch: string) => prefix + ch.toUpperCase())
+    .trim();
 }
 
 function isNonTranslatable(text: string): boolean {
@@ -186,6 +202,30 @@ async function googleTranslate(
   return { text: translated, detectedLang };
 }
 
+async function googleRomanize(
+  text: string
+): Promise<{ text: string; detectedLang?: string } | null> {
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&dt=rm&q=${encodeURIComponent(
+    text
+  )}`;
+  const res = await fetchWithTimeout(url, 8000);
+  if (!res.ok) return null;
+  const data = (await res.json()) as unknown;
+  if (!Array.isArray(data) || !Array.isArray(data[0])) return null;
+
+  const romanParts: string[] = [];
+  for (const chunk of data[0] as unknown[]) {
+    if (Array.isArray(chunk) && typeof chunk[3] === 'string' && chunk[3].trim()) {
+      romanParts.push(chunk[3]);
+    }
+  }
+  const combined = romanParts.join('').trim();
+  if (!combined) return null;
+
+  const detectedLang = typeof data[2] === 'string' ? data[2] : undefined;
+  return { text: polishRomanizedText(combined), detectedLang };
+}
+
 async function myMemoryTranslate(
   text: string,
   sourceLang: string,
@@ -223,6 +263,32 @@ export async function translateText(
   const cacheKey = `${target.code}::${trimmed}`;
   const hit = cache.get(cacheKey);
   if (hit) return hit;
+
+  // Simple English (romanize): convert non-Latin scripts phonetically into Roman/English letters
+  // (e.g. "राम भोपाल जाता है।" -> "Ram bhopal jata hai.") while keeping Latin/Hinglish as-is.
+  if (target.romanize) {
+    if (!hasNonLatinLetters(trimmed)) {
+      return { text: rawText, wasTranslated: false };
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return { text: rawText, wasTranslated: false, failed: true };
+    }
+    try {
+      const roman = await googleRomanize(trimmed);
+      if (roman) {
+        const result: TranslationResult = {
+          text: roman.text,
+          detectedLang: roman.detectedLang,
+          wasTranslated: normalizeCompare(roman.text) !== normalizeCompare(trimmed),
+        };
+        setCached(cacheKey, result);
+        return result;
+      }
+    } catch {
+      // Fall through to failed state without semantic translation
+    }
+    return { text: rawText, wasTranslated: false, failed: true };
+  }
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return { text: rawText, wasTranslated: false, failed: true };

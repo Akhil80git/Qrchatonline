@@ -5,13 +5,16 @@ export interface LanguageOption {
   myMemoryCode?: string;
   name: string;
   nativeName: string;
+  hint?: string;
+  romanize?: boolean;
   rtl?: boolean;
   aliases?: string[];
 }
 
-// English + all 22 Scheduled Languages of India (Eighth Schedule of the Constitution)
+// English, Simple English (Roman/Hinglish) + all 22 Scheduled Languages of India (Eighth Schedule of the Constitution)
 export const SUPPORTED_LANGUAGES: LanguageOption[] = [
-  { code: 'en', googleCode: 'en', speechCode: 'en-IN', myMemoryCode: 'en-IN', name: 'English', nativeName: 'English', aliases: ['eng', 'angrezi'] },
+  { code: 'en', googleCode: 'en', speechCode: 'en-IN', myMemoryCode: 'en-IN', name: 'English', nativeName: 'English', hint: 'Standard', aliases: ['eng', 'angrezi'] },
+  { code: 'en-simple', googleCode: 'en', speechCode: 'hi-IN', myMemoryCode: 'en-IN', name: 'Simple English', nativeName: 'Simple English', hint: 'Roman · Hinglish', romanize: true, aliases: ['hinglish', 'roman', 'simple'] },
   { code: 'hi', googleCode: 'hi', speechCode: 'hi-IN', myMemoryCode: 'hi-IN', name: 'Hindi', nativeName: 'हिन्दी', aliases: ['hin', 'hinglish'] },
   { code: 'bn', googleCode: 'bn', speechCode: 'bn-IN', myMemoryCode: 'bn-IN', name: 'Bengali', nativeName: 'বাংলা', aliases: ['bangla', 'benglish'] },
   { code: 'te', googleCode: 'te', speechCode: 'te-IN', myMemoryCode: 'te-IN', name: 'Telugu', nativeName: 'తెలుగు', aliases: ['tel'] },
